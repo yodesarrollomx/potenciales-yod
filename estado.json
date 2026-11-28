@@ -1,5 +1,5 @@
 {
- "generado": "2026-11-28T16:57:19.982Z",
+ "generado": "2026-11-28T21:54:00.112Z",
  "errores": [
   {
    "clave": "cambio:yodesarrollomx/yod-portal",
@@ -50,8 +50,32 @@
     "SYS-SALA"
    ],
    "desde": "2026-11-26T13:55:09Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46152253638",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46184906130",
    "msg": "Falló el flujo «Montador de la mesa» de sala-edicion, trabajo «mesa», paso 14 «Avisar si algo falló»"
+  },
+  {
+   "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-revision.yml",
+   "tipo": "flujo",
+   "nodos": [
+    "sala-edicion::github_workflows_sala_revision",
+    "repo:yodesarrollomx/sala-edicion",
+    "SYS-SALA"
+   ],
+   "desde": "2026-11-28T20:08:44Z",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46184826595",
+   "msg": "Falló el flujo «Revisión continua de la Sala» de sala-edicion, trabajo «revision», paso 4 «Hidratar revisión anterior y adquirir mutex»"
+  },
+  {
+   "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-recorrido.yml",
+   "tipo": "flujo",
+   "nodos": [
+    "sala-edicion::github_workflows_sala_recorrido",
+    "repo:yodesarrollomx/sala-edicion",
+    "SYS-SALA"
+   ],
+   "desde": "2026-11-28T19:54:41Z",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46183605463",
+   "msg": "Falló el flujo «Sala · decisiones guardadas a producción» de sala-edicion, trabajo «mesa / mesa», paso 14 «Avisar si algo falló»"
   },
   {
    "clave": "chinche:yodesarrollomx/sala-edicion#393",
@@ -130,7 +154,7 @@
     "repo:yodesarrollomx/sala-edicion"
    ],
    "desde": "2026-11-13T04:21:23Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/commit/19992e0de78c954874bbb12b8a6ea4c4a891ed02",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/commit/c985e2664cf24bba4fb6b2bb30d010d387a6553a",
    "msg": "sala-edicion cambió después de armar el grafo (2026-11-12); se refleja al rehacerlo"
   },
   {
