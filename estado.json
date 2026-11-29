@@ -1,5 +1,5 @@
 {
- "generado": "2026-11-29T03:18:25.456Z",
+ "generado": "2026-11-29T03:47:10.439Z",
  "errores": [
   {
    "clave": "cambio:yodesarrollomx/yod-portal",
@@ -50,7 +50,7 @@
     "SYS-SALA"
    ],
    "desde": "2026-11-29T02:44:41Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46217202668",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46221410515",
    "msg": "Falló el flujo «Entregar cortes terminados a la Sala» de sala-edicion, trabajo «entregar», paso 7 «Montar sólo cortes durables y vigentes sin tocar decisiones»"
   },
   {
