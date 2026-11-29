@@ -1,5 +1,5 @@
 {
- "generado": "2026-11-29T03:47:10.439Z",
+ "generado": "2026-11-29T12:38:29.054Z",
  "errores": [
   {
    "clave": "cambio:yodesarrollomx/yod-portal",
@@ -42,28 +42,16 @@
    "msg": "board-flujo-yod cambió después de armar el grafo (2026-11-12); se refleja al rehacerlo"
   },
   {
-   "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-entregar-cortes.yml",
+   "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-revision.yml",
    "tipo": "flujo",
    "nodos": [
-    "sala-edicion::github_workflows_sala_entregar_cortes",
+    "sala-edicion::github_workflows_sala_revision",
     "repo:yodesarrollomx/sala-edicion",
     "SYS-SALA"
    ],
-   "desde": "2026-11-29T02:44:41Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46221410515",
-   "msg": "Falló el flujo «Entregar cortes terminados a la Sala» de sala-edicion, trabajo «entregar», paso 7 «Montar sólo cortes durables y vigentes sin tocar decisiones»"
-  },
-  {
-   "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-recorrido.yml",
-   "tipo": "flujo",
-   "nodos": [
-    "sala-edicion::github_workflows_sala_recorrido",
-    "repo:yodesarrollomx/sala-edicion",
-    "SYS-SALA"
-   ],
-   "desde": "2026-11-28T19:54:41Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46183605463",
-   "msg": "Falló el flujo «Sala · decisiones guardadas a producción» de sala-edicion, trabajo «mesa / mesa», paso 14 «Avisar si algo falló»"
+   "desde": "2026-11-29T10:18:44Z",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46251687114",
+   "msg": "Falló el flujo «Revisión continua de la Sala» de sala-edicion, trabajo «revision», paso 4 «Hidratar revisión anterior y adquirir mutex»"
   },
   {
    "clave": "chinche:yodesarrollomx/sala-edicion#393",
@@ -142,7 +130,7 @@
     "repo:yodesarrollomx/sala-edicion"
    ],
    "desde": "2026-11-13T04:21:23Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/commit/e371e413ba325377cc9634f8db84ee0dc7bf150d",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/commit/1c16fa2f13fb8035155b31536e8e63552ca63d72",
    "msg": "sala-edicion cambió después de armar el grafo (2026-11-12); se refleja al rehacerlo"
   },
   {
