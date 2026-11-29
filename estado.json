@@ -1,5 +1,5 @@
 {
- "generado": "2026-11-28T22:50:12.349Z",
+ "generado": "2026-11-29T03:18:25.456Z",
  "errores": [
   {
    "clave": "cambio:yodesarrollomx/yod-portal",
@@ -42,16 +42,16 @@
    "msg": "board-flujo-yod cambió después de armar el grafo (2026-11-12); se refleja al rehacerlo"
   },
   {
-   "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-revision.yml",
+   "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-entregar-cortes.yml",
    "tipo": "flujo",
    "nodos": [
-    "sala-edicion::github_workflows_sala_revision",
+    "sala-edicion::github_workflows_sala_entregar_cortes",
     "repo:yodesarrollomx/sala-edicion",
     "SYS-SALA"
    ],
-   "desde": "2026-11-28T20:08:44Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46192319341",
-   "msg": "Falló el flujo «Revisión continua de la Sala» de sala-edicion, trabajo «revision», paso 4 «Hidratar revisión anterior y adquirir mutex»"
+   "desde": "2026-11-29T02:44:41Z",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/actions/runs/46217202668",
+   "msg": "Falló el flujo «Entregar cortes terminados a la Sala» de sala-edicion, trabajo «entregar», paso 7 «Montar sólo cortes durables y vigentes sin tocar decisiones»"
   },
   {
    "clave": "flujo:yodesarrollomx/sala-edicion:.github/workflows/sala-recorrido.yml",
@@ -142,7 +142,7 @@
     "repo:yodesarrollomx/sala-edicion"
    ],
    "desde": "2026-11-13T04:21:23Z",
-   "url": "https://github.com/yodesarrollomx/sala-edicion/commit/c985e2664cf24bba4fb6b2bb30d010d387a6553a",
+   "url": "https://github.com/yodesarrollomx/sala-edicion/commit/e371e413ba325377cc9634f8db84ee0dc7bf150d",
    "msg": "sala-edicion cambió después de armar el grafo (2026-11-12); se refleja al rehacerlo"
   },
   {
