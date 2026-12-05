@@ -1,6 +1,6 @@
 {
   "baseline": "2026-11-17T14:43:58.441169+00:00",
-  "checked_at": "2026-12-05T02:37:51.949876+00:00",
+  "checked_at": "2026-12-05T02:42:53.571023+00:00",
   "changes": [
     {
       "file": "01_motor/agent/__init__.py",
@@ -20209,6 +20209,30 @@
       "status": "deleted",
       "sha256": null,
       "baseline": "21fb966a840ee0936476112438b66e8a0a39dacf8b2a7d6abf367b2ed985db98"
+    },
+    {
+      "file": "07_memoria/obsidian-memory/__init__.py",
+      "status": "deleted",
+      "sha256": null,
+      "baseline": "727b1ffff60d512fdaaba13248e633ba392d09f0c6587035720cfa0bf0028635"
+    },
+    {
+      "file": "07_memoria/obsidian-memory/dashboard/plugin.js",
+      "status": "deleted",
+      "sha256": null,
+      "baseline": "0cf4de7b6d49c0722298e797b15cfec4a692a8918e7a62a5e489bdabe3a8b879"
+    },
+    {
+      "file": "07_memoria/obsidian-memory/dashboard/plugin_api.py",
+      "status": "deleted",
+      "sha256": null,
+      "baseline": "8190d859f6cb61b8ede2372b43d0a7cbf849a5b3434abe283c3e6e595f52abfd"
+    },
+    {
+      "file": "07_memoria/obsidian-memory/desktop/plugin.js",
+      "status": "deleted",
+      "sha256": null,
+      "baseline": "d853ad05ee3dbfeb9fb898672f4ddc2ef24e047f968775200b52a278b6977666"
     },
     {
       "file": "08_mundo/live/web/app.mjs",
