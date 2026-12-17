@@ -118,6 +118,24 @@ var PPPFinancialClaims = (function () {
       return { claim_id: claimId, execution_id: executionId, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: d.revision_esperada, payload_hash: payloadHash, claim_expires_at: expIso };
     }
 
+    function checkAgentClaimPreWrite(d, ctx, casoId, escenarioId, requestId, agentClaim) {
+      if (!agentClaim) return null;
+      var wc = plain(d.write_claim) ? d.write_claim : d;
+      if (wc.claim_state !== 'reserved') return 'human_approval_unverified';
+      if (wc.claim_id !== agentClaim.claim_id || wc.execution_id !== agentClaim.execution_id) return 'human_approval_unverified';
+      if (wc.proposal_id !== undefined && wc.proposal_id !== requestId) return 'human_approval_unverified';
+      if (d.proposal_id !== undefined && d.proposal_id !== requestId) return 'human_approval_unverified';
+      if (d.claim_id !== undefined && d.claim_id !== agentClaim.claim_id) return 'human_approval_unverified';
+      if (d.execution_id !== undefined && d.execution_id !== agentClaim.execution_id) return 'human_approval_unverified';
+      var payloadHash = typeof wc.payload_hash === 'string' ? wc.payload_hash : (typeof d.payload_hash === 'string' ? d.payload_hash : '');
+      if (payloadHash !== agentClaim.payload_hash) return 'payload_hash_mismatch';
+      var expMs = Date.parse(agentClaim.claim_expires_at), nowMs = Date.parse(now());
+      if (!isFinite(expMs) || !isFinite(nowMs) || nowMs >= expMs) return 'write_claim_expired';
+      var fence = findFence(ctx.ss, agentClaim.claim_id, agentClaim.execution_id);
+      if (fence && fence.value[8] === 'fenced') return 'write_claim_fenced';
+      return null;
+    }
+
     function writePatrimonial(d) {
       return guarded(function () {
         if (!plain(d) || d.tipo !== 'sheet-cantidades' || !plain(d.inputs)) fault('invalid_request');
@@ -125,11 +143,16 @@ var PPPFinancialClaims = (function () {
         if (typeof d.revision_esperada !== 'string' || !d.revision_esperada) fault('invalid_request');
         var ctx = context(d, 'write');
         var agentClaim = validateAgentWriteClaim(d, ctx, casoId, escenarioId, requestId);
-        var old = opFind(ctx.ss, requestId, casoId, escenarioId);
+        var old = opFind(ctx.ss, requestId, casoId, escenarioId), reuseOp = null;
         if (old) {
           if (agentClaim && old.value[5] && old.value[5] !== agentClaim.payload_hash) fault('payload_hash_mismatch');
           if (old.value[6] === 'confirmed') return host.readModel(ctx);
-          return { ok: false, error: 'operation_pending', request_id: requestId };
+          if (old.value[6] === 'expired_before_write') {
+            if (!agentClaim || agentClaim.claim_id === String(old.value[8]) || agentClaim.execution_id === String(old.value[9])) fault('write_claim_fenced');
+            reuseOp = old;
+          } else {
+            return { ok: false, error: 'operation_pending', request_id: requestId };
+          }
         }
         if (host.revision(ctx.ss) !== d.revision_esperada) return { ok: false, error: 'conflicto_revision' };
         if (agentClaim) {
@@ -137,17 +160,35 @@ var PPPFinancialClaims = (function () {
         }
         var ledger = table(ctx.ss, OPS, OP_HEADERS, true), stamp = now();
         host.protectLedger(ctx, ledger);
-        var record = [requestId, casoId, escenarioId, ctx.actor, d.revision_esperada, agentClaim ? agentClaim.payload_hash : '', 'pending', '', agentClaim ? agentClaim.claim_id : '', agentClaim ? agentClaim.execution_id : '', JSON.stringify(d.inputs), stamp, stamp];
-        ledger.appendRow(record);
+        var record = [requestId, casoId, escenarioId, ctx.actor, d.revision_esperada, agentClaim ? agentClaim.payload_hash : '', 'pending', '', agentClaim ? agentClaim.claim_id : '', agentClaim ? agentClaim.execution_id : '', JSON.stringify(d.inputs), reuseOp ? reuseOp.value[11] : stamp, stamp];
+        var opRow;
+        if (reuseOp) {
+          opRow = reuseOp.row;
+          ledger.getRange(opRow, 1, 1, OP_HEADERS.length).setValues([record]);
+        } else {
+          ledger.appendRow(record);
+          opRow = ledger.getLastRow();
+        }
         host.flush();
-        var opRow = ledger.getLastRow();
+        // FINAL-04B: mandatory fresh now() + identity + fencing re-check AFTER final pre-write flush and BEFORE host.writeInputs().
+        if (agentClaim) {
+          var preWriteErr = checkAgentClaimPreWrite(d, ctx, casoId, escenarioId, requestId, agentClaim);
+          if (preWriteErr) {
+            var abortStamp = now();
+            record[6] = 'expired_before_write'; record[12] = abortStamp;
+            ledger.getRange(opRow, 1, 1, OP_HEADERS.length).setValues([record]);
+            recordFence(ctx, { claim_id: agentClaim.claim_id, execution_id: agentClaim.execution_id, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: d.revision_esperada, payload_hash: agentClaim.payload_hash, estado: 'fenced', claim_expires_at: agentClaim.claim_expires_at, fenced_at: abortStamp });
+            host.flush();
+            return { ok: false, error: preWriteErr, request_id: requestId, operation_status: 'expired_before_write' };
+          }
+        }
         host.writeInputs(ctx, d, { request_id: requestId, ledger_row: opRow, ledger_sheet: ledger });
         host.flush();
         var newRev = host.revision(ctx.ss);
         record[6] = 'confirmed'; record[7] = newRev; record[12] = now();
         ledger.getRange(opRow, 1, 1, OP_HEADERS.length).setValues([record]);
         if (agentClaim) {
-          var fRow = findFenceByRequest(ctx.ss, requestId);
+          var fRow = findFence(ctx.ss, agentClaim.claim_id, agentClaim.execution_id) || findFenceByRequest(ctx.ss, requestId);
           if (fRow && fRow.value[8] === 'active') {
             fRow.value[8] = 'confirmed';
             fRow.sheet.getRange(fRow.row, 1, 1, FENCE_HEADERS.length).setValues([fRow.value]);
@@ -199,13 +240,19 @@ var PPPFinancialClaims = (function () {
             if (!settledRev || settledRev === baseVersion) return Object.assign({}, baseReply, { status: 'uncertain', reason: 'operation_pending' });
             op.value[6] = 'confirmed'; op.value[7] = settledRev; op.value[12] = fetchedAt;
             op.sheet.getRange(op.row, 1, 1, OP_HEADERS.length).setValues([op.value]);
-            var activeFence = findFenceByRequest(ctx.ss, requestId);
+            var activeFence = findFence(ctx.ss, claimId, executionId) || findFenceByRequest(ctx.ss, requestId);
             if (activeFence && activeFence.value[8] === 'active') {
               activeFence.value[8] = 'confirmed';
               activeFence.sheet.getRange(activeFence.row, 1, 1, FENCE_HEADERS.length).setValues([activeFence.value]);
             }
             host.flush();
             return Object.assign({}, baseReply, { status: 'applied', applied: true, result_revision: settledRev });
+          }
+          if (op.value[6] === 'expired_before_write') {
+            if (currentRev !== baseVersion) return Object.assign({}, baseReply, { status: 'uncertain', reason: 'revision_changed' });
+            if (!isFinite(nowMs) || nowMs <= expMs) return Object.assign({}, baseReply, { status: 'not_applied', applied: false, fenced: false });
+            recordFence(ctx, { claim_id: claimId, execution_id: executionId, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: baseVersion, payload_hash: payloadHash, estado: 'fenced', claim_expires_at: expIso, fenced_at: fetchedAt });
+            return Object.assign({}, baseReply, { status: 'not_applied', applied: false, fenced: true, fenced_claim_id: claimId, fenced_execution_id: executionId, fenced_at: fetchedAt });
           }
           return Object.assign({}, baseReply, { status: 'uncertain', reason: 'operation_pending' });
         }

@@ -1067,3 +1067,157 @@ test('FINAL-04 / H-01B Fencing obligatorio (fail-closed) en escritores PPP efect
 
   clearWriteClaimFence();
 });
+
+test('FINAL-04B (F04B-01..F04B-05): vencimiento durante persistencia previa/host.flush() bloquea ambos escritores GAS (0 escrituras), cerca en Sheets, permite recuperación determinista y deja pasar reserva vigente (1 escritura)', () => {
+  class Sheet {
+    constructor(name) { this.name = name; this.data = []; }
+    getLastRow() { return this.data.length; }
+    getSheetId() { return this.name.length; }
+    appendRow(row) { this.data.push(JSON.parse(JSON.stringify(row))); }
+    getRange(r, c, h = 1, w = 1) {
+      return {
+        getValues: () => Array.from({length: h}, (_, i) => Array.from({length: w}, (_, j) => this.data[r - 1 + i]?.[c - 1 + j] ?? '')),
+        setValues: vals => { vals.forEach((row, i) => { this.data[r - 1 + i] ||= []; row.forEach((v, j) => { this.data[r - 1 + i][c - 1 + j] = v; }); }); }
+      };
+    }
+  }
+  const gasCtx = vm.createContext({console});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../server/PPPVolumes.gs'), 'utf8'), gasCtx, {filename: 'PPPVolumes.gs'});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../server/PPPFinancialClaims.gs'), 'utf8'), gasCtx, {filename: 'PPPFinancialClaims.gs'});
+
+  const t0 = Date.parse('2026-12-17T22:00:00.000Z');
+  const expIso = new Date(t0 + 30000).toISOString();
+  const hashHex = 'd'.repeat(64);
+  const makeVolCol = () => ({
+    schema: 2, count: 1, shared_allocation_mode: 'preserve',
+    volumes: [{id: 'vol-a', values: Object.fromEntries(gasCtx.PPPVolumes.fields().map(f => [f.id, f.type === 'text' ? 'Torre A' : f.derived ? 10 : 5]))}]
+  });
+
+  const cases = [
+    {id: 'F04B-01', entryMs: 29999, flushAdvanceMs: 1, expectedWrites: 0},
+    {id: 'F04B-02', entryMs: 29999, flushAdvanceMs: 2, expectedWrites: 0},
+    {id: 'F04B-03', entryMs: 26000, flushAdvanceMs: 5000, expectedWrites: 0},
+    {id: 'F04B-05', entryMs: 29000, flushAdvanceMs: 200, expectedWrites: 1}
+  ];
+
+  for (const tc of cases) {
+    // Patrimonial GAS writer
+    const patSheets = new Map();
+    const patSs = {getSheetByName: n => patSheets.get(n), insertSheet: n => { const s = new Sheet(n); patSheets.set(n, s); return s; }};
+    let patClock = t0 + tc.entryMs, patFlushes = 0, patWrites = 0, patRev = 'rev-1';
+    const finSvc = gasCtx.PPPFinancialClaims.createService({
+      authorize: () => ({ss: patSs, actor: 'direccion@aurumarquitectos.com', caso_id: 'ptm-gaston-01', can_write: true}),
+      revision: () => patRev,
+      readModel: () => patrimonialModel(patRev, 19500),
+      writeInputs: () => { patWrites++; patRev = 'rev-2'; },
+      withLock: fn => fn(), protectLedger: () => {},
+      flush: () => { patFlushes++; if (patFlushes === 2) patClock += tc.flushAdvanceMs; },
+      now: () => new Date(patClock).toISOString()
+    });
+    const patRes = finSvc.writePatrimonial({
+      tipo: 'sheet-cantidades', caso_id: 'ptm-gaston-01', escenario_id: 'esc-base',
+      request_id: 'board-ppp-' + tc.id, revision_esperada: 'rev-1', inputs: {inRenta: 19500},
+      claim_id: 'wclaim-pat-' + tc.id, execution_id: 'exec-pat-' + tc.id,
+      claim_state: 'reserved', claim_expires_at: expIso, payload_hash: hashHex
+    });
+    assert.equal(patWrites, tc.expectedWrites, `${tc.id} patrimonial writes`);
+    if (tc.expectedWrites === 0) {
+      assert.equal(patRes.ok, false);
+      assert.equal(patRes.error, 'write_claim_expired');
+      assert.equal(patRes.operation_status, 'expired_before_write');
+      // F04B-04 recovery check on F04B-01: reconcile -> not_applied+fenced -> old claim stays fenced (0 writes) -> new claim succeeds (1 write)
+      if (tc.id === 'F04B-01') {
+        patClock = t0 + 31000;
+        const rec = finSvc.reconcilePatrimonial({
+          case_id: 'gaston-madrid', caso_id: 'ptm-gaston-01', escenario_id: 'esc-base',
+          request_id: 'board-ppp-' + tc.id, claim_id: 'wclaim-pat-' + tc.id, execution_id: 'exec-pat-' + tc.id,
+          base_version: 'rev-1', payload_hash: hashHex, claim_expires_at: expIso
+        });
+        assert.equal(rec.status, 'not_applied');
+        assert.equal(rec.fenced, true);
+        // Old claim cannot execute even with skewed clock
+        patClock = t0 + 1000;
+        const retryOld = finSvc.writePatrimonial({
+          tipo: 'sheet-cantidades', caso_id: 'ptm-gaston-01', escenario_id: 'esc-base',
+          request_id: 'board-ppp-' + tc.id, revision_esperada: 'rev-1', inputs: {inRenta: 19500},
+          claim_id: 'wclaim-pat-' + tc.id, execution_id: 'exec-pat-' + tc.id,
+          claim_state: 'reserved', claim_expires_at: expIso, payload_hash: hashHex
+        });
+        assert.equal(retryOld.ok, false);
+        assert.equal(retryOld.error, 'write_claim_fenced');
+        assert.equal(patWrites, 0);
+        // New claim recovers cleanly -> 1 write!
+        patClock = t0 + 31000; patFlushes = 100;
+        const recOk = finSvc.writePatrimonial({
+          tipo: 'sheet-cantidades', caso_id: 'ptm-gaston-01', escenario_id: 'esc-base',
+          request_id: 'board-ppp-' + tc.id, revision_esperada: 'rev-1', inputs: {inRenta: 19500},
+          claim_id: 'wclaim-pat-new', execution_id: 'exec-pat-new',
+          claim_state: 'reserved', claim_expires_at: new Date(t0 + 61000).toISOString(), payload_hash: hashHex
+        });
+        assert.equal(recOk.ok, true);
+        assert.equal(patWrites, 1);
+      }
+    } else {
+      assert.equal(patRes.ok, true);
+    }
+
+    // Native volumes GAS writer
+    const volSheets = new Map();
+    const volSs = {getSheetByName: n => volSheets.get(n), insertSheet: n => { const s = new Sheet(n); volSheets.set(n, s); return s; }};
+    let volClock = t0 + tc.entryMs, volFlushes = 0, volWrites = 0, volRev = 'rev-v1';
+    const native = {'esc-def': makeVolCol()};
+    const volSvc = gasCtx.PPPVolumes.createService({
+      authorize: () => ({ss: volSs, actor: 'direccion@aurumarquitectos.com', caso_id: 'ptm-ruisenor', type: 'VERTICAL', scenarios: ['esc-def'], can_write: true, can_install: false}),
+      revision: () => volRev,
+      readModel: () => ({ok: true, caso_id: 'ptm-ruisenor', revision: volRev, activo: 'esc-def'}),
+      readCollection: (_c, sc) => JSON.parse(JSON.stringify(native[sc])),
+      sharedResources: () => [],
+      writeDrivers: (_c, desired, commit) => {
+        volWrites++;
+        native['esc-def'] = {schema: 2, count: desired.count, shared_allocation_mode: desired.shared_allocation_mode, volumes: desired.volumes.map((r, i) => ({id: r.id, values: {...native['esc-def'].volumes[i].values, ...r.values}}))};
+        volRev = 'rev-v2';
+        volSheets.get('Volumenes_Operaciones').data[commit.ledger_row - 1][6] = 'applied';
+      },
+      validateWrite: () => true, validateCalculation: () => true,
+      withLock: fn => fn(), hash: text => createHash('sha256').update(text).digest('hex'),
+      audit: () => {}, protectLedger: () => {},
+      flush: () => { volFlushes++; if (volFlushes === 2) volClock += tc.flushAdvanceMs; },
+      now: () => new Date(volClock).toISOString()
+    });
+    const desiredVol = JSON.parse(JSON.stringify(gasCtx.PPPVolumes.project(native['esc-def'])));
+    desiredVol.volumes[0].values.residential_levels = 12;
+    const volRes = volSvc.write({
+      tipo_desarrollo: 'VERTICAL', caso_id: 'ptm-ruisenor', escenario_id: 'esc-def',
+      request_id: 'board-ppp-vol-' + tc.id, revision_esperada: 'rev-v1', volumes: desiredVol,
+      claim_id: 'wclaim-vol-' + tc.id, execution_id: 'exec-vol-' + tc.id,
+      claim_state: 'reserved', claim_expires_at: expIso, payload_hash: hashHex
+    });
+    assert.equal(volWrites, tc.expectedWrites, `${tc.id} volumes writes`);
+    if (tc.expectedWrites === 0) {
+      assert.equal(volRes.ok, false);
+      assert.equal(volRes.error, 'write_claim_expired');
+      assert.equal(volRes.volume_operation_status, 'expired_before_write');
+      if (tc.id === 'F04B-01') {
+        volClock = t0 + 31000;
+        const vRec = volSvc.reconcileClaim({
+          case_id: 'torre-ruisenor', caso_id: 'ptm-ruisenor', escenario_id: 'esc-def',
+          request_id: 'board-ppp-vol-' + tc.id, claim_id: 'wclaim-vol-' + tc.id, execution_id: 'exec-vol-' + tc.id,
+          base_version: 'rev-v1', payload_hash: hashHex, claim_expires_at: expIso
+        });
+        assert.equal(vRec.status, 'not_applied');
+        assert.equal(vRec.fenced, true);
+        volClock = t0 + 31000; volFlushes = 100;
+        const vRecOk = volSvc.write({
+          tipo_desarrollo: 'VERTICAL', caso_id: 'ptm-ruisenor', escenario_id: 'esc-def',
+          request_id: 'board-ppp-vol-' + tc.id, revision_esperada: 'rev-v1', volumes: desiredVol,
+          claim_id: 'wclaim-vol-new', execution_id: 'exec-vol-new',
+          claim_state: 'reserved', claim_expires_at: new Date(t0 + 61000).toISOString(), payload_hash: hashHex
+        });
+        assert.equal(vRecOk.ok, true);
+        assert.equal(volWrites, 1);
+      }
+    } else {
+      assert.equal(volRes.ok, true);
+    }
+  }
+});
