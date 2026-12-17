@@ -129,10 +129,10 @@ var PPPFinancialClaims = (function () {
       if (d.execution_id !== undefined && d.execution_id !== agentClaim.execution_id) return 'human_approval_unverified';
       var payloadHash = typeof wc.payload_hash === 'string' ? wc.payload_hash : (typeof d.payload_hash === 'string' ? d.payload_hash : '');
       if (payloadHash !== agentClaim.payload_hash) return 'payload_hash_mismatch';
-      var expMs = Date.parse(agentClaim.claim_expires_at), nowMs = Date.parse(now());
-      if (!isFinite(expMs) || !isFinite(nowMs) || nowMs >= expMs) return 'write_claim_expired';
       var fence = findFence(ctx.ss, agentClaim.claim_id, agentClaim.execution_id);
       if (fence && fence.value[8] === 'fenced') return 'write_claim_fenced';
+      var expMs = Date.parse(agentClaim.claim_expires_at), nowMs = Date.parse(now());
+      if (!isFinite(expMs) || !isFinite(nowMs) || nowMs >= expMs) return 'write_claim_expired';
       return null;
     }
 

@@ -1221,3 +1221,93 @@ test('FINAL-04B (F04B-01..F04B-05): vencimiento durante persistencia previa/host
     }
   }
 });
+
+test('FINAL-04B.1: demora durante lectura final findFence() (29,999+1, 29,999+2, 26,000+5,000 ms) bloquea ambos escritores GAS (0 escrituras) y sin E/S intermedia entre now() y writeInputs/writeDrivers', () => {
+  const gasCtx = vm.createContext({console});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../server/PPPVolumes.gs'), 'utf8'), gasCtx, {filename: 'PPPVolumes.gs'});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../server/PPPFinancialClaims.gs'), 'utf8'), gasCtx, {filename: 'PPPFinancialClaims.gs'});
+
+  const t0 = Date.parse('2026-12-17T22:25:00.000Z');
+  const expIso = new Date(t0 + 30000).toISOString();
+  const hashHex = 'f'.repeat(64);
+  const makeVolCol = () => ({
+    schema: 2, count: 1, shared_allocation_mode: 'preserve',
+    volumes: [{id: 'vol-a', values: Object.fromEntries(gasCtx.PPPVolumes.fields().map(f => [f.id, f.type === 'text' ? 'Torre A' : f.derived ? 10 : 5]))}]
+  });
+  const makeSheet = (name, onFenceRead) => {
+    const data = [];
+    return {
+      name, data, getLastRow: () => data.length, getSheetId: () => name.length,
+      appendRow: row => { data.push(JSON.parse(JSON.stringify(row))); },
+      getRange: (r, c, h = 1, w = 1) => ({
+        getValues: () => {
+          if ((name === 'Cantidades_Fencing' || name === 'Volumenes_Fencing') && r >= 2) onFenceRead?.();
+          return Array.from({length: h}, (_, i) => Array.from({length: w}, (_, j) => data[r - 1 + i]?.[c - 1 + j] ?? ''));
+        },
+        setValues: vals => { vals.forEach((row, i) => { data[r - 1 + i] ||= []; row.forEach((v, j) => { data[r - 1 + i][c - 1 + j] = v; }); }); }
+      })
+    };
+  };
+
+  for (const tc of [
+    {id: '29999-plus-1', entryMs: 29999, delayMs: 1, expected: 0},
+    {id: '29999-plus-2', entryMs: 29999, delayMs: 2, expected: 0},
+    {id: '26000-plus-5000', entryMs: 26000, delayMs: 5000, expected: 0},
+    {id: '29000-plus-200', entryMs: 29000, delayMs: 200, expected: 1}
+  ]) {
+    // Patrimonial
+    const pSheets = new Map();
+    let pClock = t0 + tc.entryMs, pFlush = 0, pFired = false, pW = 0, pRev = 'rev-1';
+    const pTrace = [];
+    const pSs = {getSheetByName: n => pSheets.get(n), insertSheet: n => { const s = makeSheet(n, () => { pTrace.push('findFence'); if (pFlush === 2 && !pFired) { pFired = true; pClock += tc.delayMs; } }); pSheets.set(n, s); return s; }};
+    const fin = gasCtx.PPPFinancialClaims.createService({
+      authorize: () => ({ss: pSs, actor: 'direccion@aurumarquitectos.com', caso_id: 'ptm-gaston-01', can_write: true}),
+      revision: () => pRev, readModel: () => patrimonialModel(pRev, 19800),
+      writeInputs: () => { pTrace.push('writeInputs'); pW++; pRev = 'rev-2'; },
+      withLock: fn => fn(), protectLedger: () => {},
+      flush: () => { pFlush++; pTrace.push('flush:' + pFlush); },
+      now: () => { pTrace.push('now'); return new Date(pClock).toISOString(); }
+    });
+    const pRes = fin.writePatrimonial({tipo: 'sheet-cantidades', caso_id: 'ptm-gaston-01', escenario_id: 'esc-base', request_id: 'board-ppp-f04b1-p-' + tc.id, revision_esperada: 'rev-1', inputs: {inRenta: 19800}, claim_id: 'wc-p-' + tc.id, execution_id: 'ex-p-' + tc.id, claim_state: 'reserved', claim_expires_at: expIso, payload_hash: hashHex});
+    assert.equal(pW, tc.expected, `PPP patrimonial findFence ${tc.id}`);
+    assert.equal(pFired, true);
+    if (tc.expected === 0) {
+      assert.equal(pRes.error, 'write_claim_expired');
+      assert.equal(pRes.operation_status, 'expired_before_write');
+    } else {
+      const idx = pTrace.indexOf('writeInputs');
+      assert.equal(pTrace[idx - 1], 'now');
+      assert.equal(pTrace[idx - 2], 'findFence');
+    }
+
+    // Native volumes
+    const vSheets = new Map();
+    let vClock = t0 + tc.entryMs, vFlush = 0, vFired = false, vW = 0, vRev = 'rev-v1';
+    const vTrace = [];
+    const native = {'esc-def': makeVolCol()};
+    const vSs = {getSheetByName: n => vSheets.get(n), insertSheet: n => { const s = makeSheet(n, () => { vTrace.push('findFence'); if (vFlush === 2 && !vFired) { vFired = true; vClock += tc.delayMs; } }); vSheets.set(n, s); return s; }};
+    const vol = gasCtx.PPPVolumes.createService({
+      authorize: () => ({ss: vSs, actor: 'direccion@aurumarquitectos.com', caso_id: 'ptm-ruisenor', type: 'VERTICAL', scenarios: ['esc-def'], can_write: true, can_install: false}),
+      revision: () => vRev, readModel: () => ({ok: true, caso_id: 'ptm-ruisenor', revision: vRev, activo: 'esc-def'}),
+      readCollection: (_c, sc) => JSON.parse(JSON.stringify(native[sc])), sharedResources: () => [],
+      writeDrivers: (_c, desired, commit) => { vTrace.push('writeDrivers'); vW++; native['esc-def'] = {schema: 2, count: desired.count, shared_allocation_mode: desired.shared_allocation_mode, volumes: desired.volumes.map((r, i) => ({id: r.id, values: {...native['esc-def'].volumes[i].values, ...r.values}}))}; vRev = 'rev-v2'; vSheets.get('Volumenes_Operaciones').data[commit.ledger_row - 1][6] = 'applied'; },
+      validateWrite: () => true, validateCalculation: () => true,
+      withLock: fn => fn(), hash: text => createHash('sha256').update(text).digest('hex'),
+      audit: () => {}, protectLedger: () => {},
+      flush: () => { vFlush++; vTrace.push('flush:' + vFlush); },
+      now: () => { vTrace.push('now'); return new Date(vClock).toISOString(); }
+    });
+    const dVol = JSON.parse(JSON.stringify(gasCtx.PPPVolumes.project(native['esc-def']))); dVol.volumes[0].values.residential_levels = 13;
+    const vRes = vol.write({tipo_desarrollo: 'VERTICAL', caso_id: 'ptm-ruisenor', escenario_id: 'esc-def', request_id: 'board-ppp-f04b1-v-' + tc.id, revision_esperada: 'rev-v1', volumes: dVol, claim_id: 'wc-v-' + tc.id, execution_id: 'ex-v-' + tc.id, claim_state: 'reserved', claim_expires_at: expIso, payload_hash: hashHex});
+    assert.equal(vW, tc.expected, `PPP volumes findFence ${tc.id}`);
+    assert.equal(vFired, true);
+    if (tc.expected === 0) {
+      assert.equal(vRes.error, 'write_claim_expired');
+      assert.equal(vRes.volume_operation_status, 'expired_before_write');
+    } else {
+      const idx = vTrace.indexOf('writeDrivers');
+      assert.equal(vTrace[idx - 1], 'now');
+      assert.equal(vTrace[idx - 2], 'findFence');
+    }
+  }
+});
