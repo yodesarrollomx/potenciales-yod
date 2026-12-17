@@ -2,7 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createHash, randomUUID} = require('node:crypto');
-const {Store} = require('../ppp-patrimonial-native.js');
+const {Store, assertWriteClaimActive, createAuthorizedPatrimonialWriter} = require('../ppp-patrimonial-native.js');
 const agentBridge = require('../ppp-agent-bridge.js');
 const versionBridge = require('../ppp-version-bridge.js');
 const nativeVolumes = require('../ppp-volumes-native.js');
@@ -82,7 +82,7 @@ function signPatrimonialProposal(overrides = {}, now = Date.now()) {
 test('R2-02 Patrimonial (ppp-agent-bridge): rechaza sin human_approval, canal falso, falta de verificador o rechazo del servidor', async () => {
   const {store, writes} = makePatrimonialStore();
   const validProp = signPatrimonialProposal();
-  const verifyOk = async req => ({ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req});
+  const verifyOk = async req => ({ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-' + req.execution_id, ...req});
 
   // 1. Missing human_approval -> REJECTED, 0 writes.
   const noApproval = {...validProp};
@@ -124,7 +124,7 @@ test('R2-02 Patrimonial (observación Astra #1 + S10): reintento de trabajo pend
   const verifyAuthorization = async req => {
     verifyCalls++;
     if (!allowServer) return {ok: false, authorized: false, error: 'human_receipt_revoked'};
-    return {ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req};
+    return {ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-' + req.execution_id, ...req};
   };
 
   // Force first store.post to fail transiently so store.job remains pending!
@@ -181,7 +181,7 @@ test('R2-02 Patrimonial S10 TOCTOU durante verifyAuthorization: cambio de revisi
       verifyAuthorization: async req => {
         // Financial version changes while waiting for server verification!
         setModel(patrimonialModel('rev-2-midflight', 15000));
-        return {ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req};
+        return {ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-' + req.execution_id, ...req};
       }
     }),
     /conflicto_revision/
@@ -279,7 +279,7 @@ test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3)
   assert.equal(rDenied.error, 'human_receipt_revoked');
 
   // 3. Attempting to smuggle reconcile_only:true into yod:ppp:apply -> REJECTED (propuesta_invalida), 0 writes!
-  const smuggle = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req})});
+  const smuggle = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-' + req.execution_id, ...req})});
   const rSmuggle = await smuggle.dispatch({type: 'yod:ppp:apply', proposal: smuggle.buildProp({reconcile_only: true})});
   assert.equal(smuggle.writes.length, 0);
   assert.equal(rSmuggle.error, 'propuesta_invalida');
@@ -295,7 +295,7 @@ test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3)
   const toctou = makeNativeEnv({
     verifyAuthorization: async req => {
       toctou.remember('rev-v2-concurrent');
-      return {ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req};
+      return {ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-' + req.execution_id, ...req};
     }
   });
   const rToctou = await toctou.dispatch({type: 'yod:ppp:apply', proposal: toctou.buildProp()});
@@ -303,7 +303,7 @@ test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3)
   assert.equal(rToctou.error, 'conflicto_revision');
 
   // 6. Verified positive flow + durable idempotency + single-use receipt enforcement!
-  const okEnv = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req})});
+  const okEnv = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-' + req.execution_id, ...req})});
   const prop1 = okEnv.buildProp();
   const rOk = await okEnv.dispatch({type: 'yod:ppp:apply', proposal: prop1});
   assert.equal(okEnv.writes.length, 1);
@@ -352,7 +352,7 @@ test('R3-01 Recuperación patrimonial: Store.restore() preserva y valida autoriz
     assert.equal(req.claim_write, true);
     assert.ok(typeof req.execution_id === 'string' && req.execution_id.startsWith('exec-'));
     if (!allowServer) return {ok: false, authorized: false, error: 'human_receipt_revoked'};
-    return {ok: true, authorized: true, write_claimed: true, claim_write: true, claim_id: 'wclaim-' + randomUUID(), ...req};
+    return {ok: true, authorized: true, write_claimed: true, claim_write: true, claim_state: 'reserved', claim_expires_at: new Date(clock + 30000).toISOString(), claim_id: 'wclaim-' + randomUUID(), ...req};
   };
 
   const makeStore = (extra = {}) => new Store({
@@ -490,7 +490,7 @@ test('R3-02 Consumo único durable en ambos puentes PPP: 2 instancias concurrent
       const claim = {claim_id: 'wclaim-' + randomUUID(), ...req};
       durableClaims.set(req.receipt_id, claim);
       durableClaims.set(req.proposal_id, claim);
-      return {ok: true, authorized: true, write_claimed: true, claim_write: true, ...claim};
+      return {ok: true, authorized: true, write_claimed: true, claim_write: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), ...claim};
     };
     const next = claimQueue.then(run, run);
     claimQueue = next.catch(() => {});
@@ -616,14 +616,21 @@ test('R3-02 Consumo único durable en ambos puentes PPP: 2 instancias concurrent
 
 test('INT-04B Contrato estricto de confirmación en ambos receptores PPP: exige write_claimed===true, claim_id no vacío y execution_id exacto (0 escrituras en negativos)', async () => {
   const badAuthResponses = [
-    {label: 'claim_write:true sin write_claimed:true', build: req => ({...req, ok: true, authorized: true, claim_write: true, claim_id: 'wclaim-1'})},
-    {label: 'write_claimed:false', build: req => ({...req, ok: true, authorized: true, write_claimed: false, claim_write: true, claim_id: 'wclaim-1'})},
-    {label: 'sin claim_id', build: req => ({...req, ok: true, authorized: true, write_claimed: true})},
-    {label: 'claim_id vacío/espacios', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: '   '})},
-    {label: 'sin execution_id', build: req => { const r = {...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1'}; delete r.execution_id; return r; }},
-    {label: 'execution_id distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1', execution_id: 'exec-different-999'})},
-    {label: 'base_version distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1', base_version: 'rev-other'})},
-    {label: 'payload_hash distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1', payload_hash: '0'.repeat(64)})}
+    {label: 'claim_write:true sin write_claimed:true', build: req => ({...req, ok: true, authorized: true, claim_write: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1'})},
+    {label: 'write_claimed:false', build: req => ({...req, ok: true, authorized: true, write_claimed: false, claim_write: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1'})},
+    {label: 'sin claim_id', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString()})},
+    {label: 'claim_id vacío/espacios', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: '   '})},
+    {label: 'sin execution_id', build: req => { const r = {...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1'}; delete r.execution_id; return r; }},
+    {label: 'execution_id distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1', execution_id: 'exec-different-999'})},
+    {label: 'base_version distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1', base_version: 'rev-other'})},
+    {label: 'payload_hash distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1', payload_hash: '0'.repeat(64)})},
+    // O1-07: missing/invalid claim_expires_at or claim_state !== 'reserved'
+    {label: 'O1-07 sin claim_expires_at', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_id: 'wclaim-1'})},
+    {label: 'O1-07 claim_expires_at inválido', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'reserved', claim_expires_at: 'not-a-date', claim_id: 'wclaim-1'})},
+    {label: 'O1-07 sin claim_state', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1'})},
+    {label: 'O1-07 claim_state uncertain', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'uncertain', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1'})},
+    {label: 'O1-07 claim_state confirmed', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'confirmed', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1'})},
+    {label: 'O1-07 claim_state released_not_applied', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_state: 'released_not_applied', claim_expires_at: new Date(Date.now() + 30000).toISOString(), claim_id: 'wclaim-1'})}
   ];
 
   // (A) Patrimonial receptor (ppp-patrimonial-native.js Store.flush via agentBridge.apply)
@@ -689,6 +696,164 @@ test('INT-04B Contrato estricto de confirmación en ambos receptores PPP: exige 
     assert.equal(res.ok, false, `Volúmenes nativos debe rechazar: ${tc.label}`);
     assert.equal(res.error, 'human_approval_unverified', `Volúmenes nativos error esperado en: ${tc.label}`);
     assert.equal(nativeWrites, 0, `Volúmenes nativos debe hacer 0 escrituras en: ${tc.label}`);
+  }
+});
+
+test('H-02 / O1-06 Frontera temporal exacta 29,999 / 30,000 / 30,001 ms en ambos receptores PPP y escritores definitivos (1 / 0 / 0 escrituras)', async () => {
+  const t0 = Date.parse('2026-12-17T19:00:00.000Z');
+  const claimExpiresIso = new Date(t0 + 30000).toISOString();
+
+  // (A) Patrimonial receptor (ppp-patrimonial-native.js Store.flush + createAuthorizedPatrimonialWriter)
+  for (const [elapsedMs, expectedWrites] of [[29999, 1], [30000, 0], [30001, 0]]) {
+    let clock = t0;
+    let writes = 0;
+    let lastWire = null;
+    const rawPost = async payload => {
+      writes++;
+      lastWire = structuredClone(payload);
+      return patrimonialModel('rev-after-1', payload.inputs.inRenta);
+    };
+    const guardedPost = createAuthorizedPatrimonialWriter(rawPost, {now: () => clock});
+    const store = new Store({
+      id: 'ptm-gaston-01',
+      now: () => clock,
+      get: async () => patrimonialModel('rev-1', 15000),
+      post: guardedPost
+    });
+    store.load(patrimonialModel('rev-1', 15000));
+    const prop = signPatrimonialProposal({
+      request_id: 'board-' + randomUUID().replace(/-/g, '').padEnd(48, '0').slice(0, 48)
+    }, t0);
+    const verifyAtBoundary = async req => {
+      // Simulate clock advancing during network round-trip to the exact boundary millisecond!
+      clock = t0 + elapsedMs;
+      return {
+        ...req, ok: true, authorized: true, write_claimed: true,
+        claim_id: 'wclaim-' + elapsedMs, claim_state: 'reserved', claim_expires_at: claimExpiresIso
+      };
+    };
+    if (expectedWrites === 1) {
+      assert.equal(await agentBridge.apply(store, prop, {verifyAuthorization: verifyAtBoundary, now: () => clock}), true);
+      assert.equal(writes, 1, `Patrimonial @ ${elapsedMs}ms debe escribir exactamente 1`);
+      assert.equal(lastWire.claim_id, 'wclaim-29999');
+      assert.equal(lastWire.claim_state, 'reserved');
+      assert.equal(lastWire.claim_expires_at, claimExpiresIso);
+      assert.equal(lastWire.proposal_id, prop.request_id);
+      assert.equal(lastWire.payload_hash, prop.payload_hash);
+    } else {
+      await assert.rejects(
+        () => agentBridge.apply(store, prop, {verifyAuthorization: verifyAtBoundary, now: () => clock}),
+        /write_claim_expired/,
+        `Patrimonial @ ${elapsedMs}ms debe rechazar por vencimiento`
+      );
+      assert.equal(writes, 0, `Patrimonial @ ${elapsedMs}ms debe hacer 0 escrituras`);
+    }
+  }
+
+  // (A2) Definitive Patrimonial writer blocks late arrival crossing 30,000 ms even AFTER receptor passed at 29,999 ms!
+  {
+    let clock = t0 + 29999;
+    let rawCalls = 0;
+    const rawPost = async payload => { rawCalls++; return patrimonialModel('rev-after-late', payload.inputs.inRenta); };
+    const guardedPost = createAuthorizedPatrimonialWriter(async payload => {
+      // Simulate latency crossing into 30,000 ms right at persistence layer!
+      clock = t0 + 30000;
+      assertWriteClaimActive(payload.write_claim, {now: () => clock});
+      return rawPost(payload);
+    }, {now: () => clock});
+    const store = new Store({id: 'ptm-gaston-01', now: () => clock, get: async () => patrimonialModel('rev-1', 15000), post: guardedPost});
+    store.load(patrimonialModel('rev-1', 15000));
+    const prop = signPatrimonialProposal({request_id: 'board-' + randomUUID().replace(/-/g, '').padEnd(48, '0').slice(0, 48)}, t0);
+    await assert.rejects(
+      () => agentBridge.apply(store, prop, {
+        now: () => clock,
+        verifyAuthorization: async req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-late', claim_state: 'reserved', claim_expires_at: claimExpiresIso})
+      }),
+      /write_claim_expired/
+    );
+    assert.equal(rawCalls, 0);
+  }
+
+  // (B) Native volumes receptor (ppp-version-bridge.js + createAuthorizedNativeVolumeWriter)
+  const list = [{id: 'esc-def', nombre: 'Defendido', inputs: {inArea: 800}}];
+  const cap = {schema: 2, read: true, write: true, max_volumes: 16, fields: nativeVolumes.fields, allocation_modes: ['preserve', 'built_area'], shared_resources: []};
+  const original = {schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{id: 'body-a', values: Object.fromEntries(nativeVolumes.fields.map(f => [f.id, f.id === 'name' ? 'Torre A' : null]))}]};
+
+  for (const [elapsedMs, expectedWrites] of [[29999, 1], [30000, 0], [30001, 0]]) {
+    let clock = t0;
+    let nativeWrites = 0;
+    let lastReq = null;
+    let listener, waiter = null;
+    const view = {caseId: 'ptm-ruisenor', scenarios: structuredClone(list), active: 'esc-def'};
+    const canonical = {'esc-def': structuredClone(original)};
+    const parent = {postMessage: m => { if (m.receipt && waiter) { const w = waiter; waiter = null; w(m.receipt); } }};
+    const win = {
+      parent,
+      location: {href: 'https://yod.test/potenciales-yod/mixto.html?agent=1', origin: 'https://yod.test'},
+      document: {referrer: 'https://yod.test/yod-portal/despacho3d/index.html'},
+      addEventListener: (_n, f) => { listener = f; },
+      removeEventListener() {}
+    };
+    const guardedApply = nativeVolumes.createAuthorizedNativeVolumeWriter(async req => {
+      nativeWrites++;
+      lastReq = structuredClone(req);
+      const full = {...req.volumes, volumes: req.volumes.volumes.map(row => ({id: row.id, values: {...original.volumes[0].values, ...row.values, units: 14}}))};
+      canonical['esc-def'] = full;
+      bridge.remember({caseId: 'ptm-ruisenor', revision: 'rev-v2', scenarios: list, active: 'esc-def', native: true, volumesByScenario: canonical, volumeCapability: cap});
+      return {ok: true, request_id: req.request_id, case_id: 'ptm-ruisenor', scenario_id: 'esc-def', base_revision: 'rev-v1', revision: 'rev-v2', native_collection: full, calculated: true};
+    }, {now: () => clock});
+
+    const bridge = versionBridge.create({
+      modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
+      now: () => clock,
+      verifyAuthorization: async req => {
+        clock = t0 + elapsedMs;
+        return {...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-nat-' + elapsedMs, claim_state: 'reserved', claim_expires_at: claimExpiresIso};
+      },
+      applyVolumes: guardedApply
+    });
+    bridge.remember({caseId: 'ptm-ruisenor', revision: 'rev-v1', scenarios: list, active: 'esc-def', native: true, volumesByScenario: canonical, volumeCapability: cap});
+    const send = data => listener({source: parent, origin: win.location.origin, data: {version: 1, case_id: 'ptm-ruisenor', board_case_id: 'ptm-ruisenor', nonce: 'n-h02', ...data}});
+    send({type: 'yod:ppp:hello', agent_case_id: 'torre-ruisenor', scenario_id: 'esc-def'});
+    const prop = {
+      kind: 'native_volumes', request_id: 'board-volumes-' + randomUUID().replace(/-/g, '').padEnd(48, '0').slice(0, 48),
+      case_id: 'torre-ruisenor', board_case_id: 'ptm-ruisenor', scenario_id: 'esc-def',
+      revision: 'rev-v1', base_revision: 'rev-v1', base_version: 'rev-v1',
+      motivo: 'H-02 frontera nativo', before_volumes: structuredClone(original),
+      volumes: (() => { const v = nativeVolumes.project(original); v.volumes[0].values.residential_levels = 8; return v; })(),
+      user_confirmed: true, apply_requested_at: new Date(t0 - 1000).toISOString(), apply_expires_at: new Date(t0 + 119000).toISOString()
+    };
+    prop.payload_hash = createHash('sha256').update(versionBridge.canonicalJson(versionBridge.nativeProposalCanonicalPayload(prop)), 'utf8').digest('hex');
+    prop.human_approval = {
+      version: 2, receipt_id: 'hclick-' + randomUUID(), case_id: prop.case_id, board_case_id: prop.board_case_id,
+      scenario_id: prop.scenario_id, proposal_id: prop.request_id, action: 'ppp_apply_native_volumes',
+      base_version: 'rev-v1', payload_hash: prop.payload_hash, channel: 'webauthn_l2',
+      credential_id: 'cred-dir-es256-01', challenge_id: 'hchal-' + randomUUID(), sign_count: 1,
+      issued_at: new Date(t0 - 1000).toISOString(), expires_at: new Date(t0 + 119000).toISOString(),
+      consumed_at: new Date(t0 - 500).toISOString(), nonce: 'a'.repeat(32), signature: 'b'.repeat(64)
+    };
+    const res = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { waiter = null; reject(new Error('receipt_timeout')); }, 2000);
+      waiter = r => { clearTimeout(timer); resolve(r); };
+      send({type: 'yod:ppp:apply', proposal: prop});
+    });
+    assert.equal(nativeWrites, expectedWrites, `Nativo @ ${elapsedMs}ms debe escribir ${expectedWrites}`);
+    if (expectedWrites === 1) {
+      assert.equal(res.ok, true);
+      assert.equal(lastReq.claim_id, 'wclaim-nat-29999');
+      assert.equal(lastReq.claim_state, 'reserved');
+      assert.equal(lastReq.claim_expires_at, claimExpiresIso);
+      assert.equal(lastReq.proposal_id, prop.request_id);
+      assert.equal(lastReq.payload_hash, prop.payload_hash);
+      // Verify ppp-volumes-native.request carries full claim metadata to Sheets!
+      const sheetPayload = nativeVolumes.request(lastReq.context, lastReq.volumes, lastReq.request_id, {writeClaim: lastReq.write_claim, now: () => clock});
+      assert.equal(sheetPayload.claim_id, 'wclaim-nat-29999');
+      assert.equal(sheetPayload.claim_state, 'reserved');
+      assert.equal(sheetPayload.claim_expires_at, claimExpiresIso);
+    } else {
+      assert.equal(res.ok, false);
+      assert.equal(res.error, 'write_claim_expired');
+    }
   }
 });
 

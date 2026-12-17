@@ -90,7 +90,7 @@
  // Historical boards append new versions and do not record per-version timestamps.
  // Preserve that registration order; never manufacture a date from a label.
  function latestRegistered(value){return versions(value).at(-1).id;}
- function create({modelType,read,win=globalThis.window,volumeContract=null,applyVolumes=null,verifyAuthorization=null,now=Date.now}={}){
+ function create({modelType,read,win=globalThis.window,volumeContract=null,applyVolumes=null,verifyAuthorization=null,now=Date.now,isClaimActive=null}={}){
   if(!['macrolotes','vertical','patrimonial'].includes(modelType)||typeof read!=='function')throw Error('invalid_adapter');
   let saved=null,defended=null,binding=null,nonce=null,disposed=false,verified=false,focus=null;
   const navigationRequests=new Map(),volumeRequests=new Map(),consumedReceipts=new Map();let volumeBusy=false;
@@ -230,22 +230,30 @@
       execution_id:executionId
      });
     }catch(err){throw Error(err?.message||'human_approval_unverified');}
-    // INT-04B: strict confirmation contract — require write_claimed===true, non-empty claim_id, exact execution_id, and exact target/hash match.
-    if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed!==true||typeof auth.claim_id!=='string'||!auth.claim_id.trim()||auth.execution_id!==executionId||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==proposal.request_id||auth.case_id!==proposal.case_id||auth.board_case_id!==saved.caseId||auth.scenario_id!==proposal.scenario_id||auth.action!=='ppp_apply_native_volumes'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
+    // INT-04B + H-02: strict confirmation contract — require write_claimed===true, claim_state==='reserved',
+    // valid & unexpired claim_expires_at (now < expires_at), non-empty claim_id, exact execution_id, and exact target/hash match.
+    if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed!==true||auth.claim_state!=='reserved'||typeof auth.claim_id!=='string'||!auth.claim_id.trim()||auth.execution_id!==executionId||!isoTime(auth.claim_expires_at)||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==proposal.request_id||auth.case_id!==proposal.case_id||auth.board_case_id!==saved.caseId||auth.scenario_id!==proposal.scenario_id||auth.action!=='ppp_apply_native_volumes'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
      throw Error(auth?.error==='board_changed'?'conflicto_revision':auth?.error||'human_approval_unverified');
     }
+    const claimExpiresMs=Date.parse(auth.claim_expires_at);
+    const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:proposal.request_id,proposal_id:proposal.request_id,receipt_id:approval.receipt_id,case_id:proposal.case_id,board_case_id:saved.caseId,scenario_id:proposal.scenario_id,action:'ppp_apply_native_volumes',base_version:baseVersion,payload_hash:localHash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at};
 
-    // 5. Immediate pre-write TOCTOU re-check AFTER await verifier(...) before calling applyVolumes.
+    // 5. Immediate pre-write TOCTOU & H-02 strict boundary re-check (now < claim_expires_at) AFTER await verifier(...) before calling applyVolumes.
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
+    const preWriteNow=now();
+    if(!Number.isFinite(claimExpiresMs)||preWriteNow>=claimExpiresMs)throw Error('write_claim_expired');
+    if(preWriteNow>=Date.parse(approval.expires_at))throw Error('human_receipt_expired');
+    if(typeof isClaimActive==='function'&&isClaimActive(writeClaim)!==true)throw Error('write_claim_fenced');
     const freshContext=getVerifiedContext();
     if(!freshContext||freshContext.scenario_id!==defended||saved.revision!==baseVersion||!volumeContract.equal(proposal.before_volumes,saved.volumes[defended],saved.volumeCapability.max_volumes))throw Error('conflicto_revision');
     if(consumedReceipts.has(approval.receipt_id))throw Error('human_receipt_reused');
     if(volumeRequests.size>=40)throw Error('recibos_pendientes');
 
-    // 6. Atomically record single-use receipt & request intent BEFORE transport write.
+    // 6. Atomically record single-use receipt & request intent BEFORE transport write, passing full write_claim envelope to definitive writer.
+    if(typeof volumeContract?.assertWriteClaimActive==='function')volumeContract.assertWriteClaimActive(writeClaim,{now,isClaimActive});
     consumedReceipts.set(approval.receipt_id,{request_id:proposal.request_id,payload_hash:localHash,fingerprint});
-    volumeRequests.set(proposal.request_id,{fingerprint,receipt_id:approval.receipt_id});
-    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,reconcile:false,write_allowed:true,human_approval:copy(approval)});
+    volumeRequests.set(proposal.request_id,{fingerprint,receipt_id:approval.receipt_id,claim_id:auth.claim_id,execution_id:executionId});
+    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,proposal_id:proposal.request_id,payload_hash:localHash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,write_claim:copy(writeClaim),reconcile:false,write_allowed:true,human_approval:copy(approval)});
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
     settleAck(ack,proposal,volumes,originalCase,send);
    }catch(error){send({ok:false,request_id:proposal?.request_id,error:error.message||'propuesta_invalida'});}

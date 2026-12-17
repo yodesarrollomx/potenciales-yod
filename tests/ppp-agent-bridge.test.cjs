@@ -14,7 +14,7 @@ function authorizeProposal(p){
  out.human_approval={version:2,receipt_id:'hclick-'+randomUUID(),case_id:out.case_id,board_case_id:out.board_case_id,scenario_id:out.scenario_id,proposal_id:out.request_id,action:'ppp_apply_adjustment',base_version:out.revision,payload_hash,channel:'webauthn_l2',credential_id:'cred-test-p256',challenge_id:'hchal-'+randomUUID(),sign_count:1,issued_at:new Date(now-1000).toISOString(),expires_at:new Date(now+119000).toISOString(),consumed_at:new Date(now-500).toISOString(),nonce:'a'.repeat(32),signature:'b'.repeat(64)};
  return out;
 }
-const verifyOk=async req=>({ok:true,authorized:true,write_claimed:true,claim_id:'wclaim-'+req.execution_id,...req});
+const verifyOk=async req=>({ok:true,authorized:true,write_claimed:true,claim_state:'reserved',claim_expires_at:new Date(Date.now()+30000).toISOString(),claim_id:'wclaim-'+req.execution_id,...req});
 const proposal=()=>authorizeProposal({request_id:'board-synthetic-1',case_id:'case-synthetic',scenario_id:'scenario-base',revision:'r1',cambios:[{campo:'inRenta',antes:100,valor:95}]});
 test('shared board contains numerical source state without contacts or credentials',()=>{
  const {store,writes}=setup();const s=bridge.snapshot(store);assert.equal(s.confirmed,true);assert.equal(s.inputs.inRenta,100);assert.equal(s.results.geometriaEstado,'PENDIENTE');assert.equal(writes.length,0);store.change('inRenta',90);assert.equal(bridge.snapshot(store).pending,true);assert.equal(bridge.snapshot(store).inputs.inRenta,100);
@@ -32,7 +32,11 @@ test('changed revision, pending input, wrong case and computed fields never writ
 test('uncertain application retries exact request and payload once confirmed',async()=>{
  const {store,writes}=setup(),p=proposal();const post=store.post;let first=true;store.post=async payload=>{if(first){first=false;writes.push(structuredClone(payload));throw Error('network');}return post(payload);};
  assert.equal(await bridge.apply(store,p,{verifyAuthorization:verifyOk}),false);assert.equal(store.job.request_id,p.request_id);
- assert.equal(await bridge.apply(store,p,{verifyAuthorization:verifyOk}),true);assert.deepEqual(writes[0],writes[1]);assert.equal(store.job,null);
+ assert.equal(await bridge.apply(store,p,{verifyAuthorization:verifyOk}),true);
+ const businessFields=w=>({tipo:w.tipo,caso_id:w.caso_id,escenario_id:w.escenario_id,revision_esperada:w.revision_esperada,inputs:w.inputs,request_id:w.request_id,receipt_id:w.receipt_id,payload_hash:w.payload_hash});
+ assert.deepEqual(businessFields(writes[0]),businessFields(writes[1]));
+ assert.equal(writes[1].claim_state,'reserved');assert.ok(writes[1].claim_id&&writes[1].execution_id&&writes[1].claim_expires_at);
+ assert.equal(store.job,null);
 });
 
 test('snapshot preserves model identity and the selected scenario horizon',()=>{

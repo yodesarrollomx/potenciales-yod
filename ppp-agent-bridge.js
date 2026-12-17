@@ -288,7 +288,7 @@
   }
   return flushed;
  }
- const SAFE_APPLY_ERRORS=new Set(['conflicto_revision','recibos_pendientes','campo_invalido','propuesta_invalida','human_presence_proof_required','human_approval_unverified','human_receipt_reused','human_receipt_revoked','human_receipt_expired','human_receipt_mismatch','invalid_human_receipt','payload_hash_mismatch','board_changed','write_already_claimed','voice_credential_cannot_approve','human_approver_not_authorized']);
+ const SAFE_APPLY_ERRORS=new Set(['conflicto_revision','recibos_pendientes','campo_invalido','propuesta_invalida','human_presence_proof_required','human_approval_unverified','human_receipt_reused','human_receipt_revoked','human_receipt_expired','human_receipt_mismatch','invalid_human_receipt','payload_hash_mismatch','board_changed','write_already_claimed','write_claim_expired','write_claim_fenced','voice_credential_cannot_approve','human_approver_not_authorized']);
  function mount(store,{win=window,labelFor=id=>id,verifyAuthorization=null,now=Date.now}={}){
   if(win.parent===win||new URL(win.location.href).searchParams.get('agent')!=='1')return{publish(){},dispose(){}};
   const origin=win.location.origin;
