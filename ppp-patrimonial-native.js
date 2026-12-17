@@ -164,7 +164,8 @@
           let auth;
           try{auth=await verifier(authReq);}catch(err){if(gen!==this.generation)return false;this.busy=false;return failAuth(err?.message||'human_approval_unverified');}
           if(gen!==this.generation)return false;
-          if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed===false||(auth.write_claimed!==true&&auth.claim_write!==true)||(auth.execution_id!==undefined&&auth.execution_id!==executionId)||auth.receipt_id!==validated.receipt_id||auth.proposal_id!==jobRef.request_id||auth.case_id!==validated.case_id||auth.board_case_id!==validated.board_case_id||auth.scenario_id!==jobRef.escenario_id||auth.action!=='ppp_apply_adjustment'||auth.base_version!==validated.base_version||auth.payload_hash!==validated.payload_hash){
+          // INT-04B: strict confirmation contract — require write_claimed===true, non-empty claim_id, exact execution_id, and exact target/hash match.
+          if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed!==true||typeof auth.claim_id!=='string'||!auth.claim_id.trim()||auth.execution_id!==executionId||auth.receipt_id!==validated.receipt_id||auth.proposal_id!==jobRef.request_id||auth.case_id!==validated.case_id||auth.board_case_id!==validated.board_case_id||auth.scenario_id!==jobRef.escenario_id||auth.action!=='ppp_apply_adjustment'||auth.base_version!==validated.base_version||auth.payload_hash!==validated.payload_hash){
             this.busy=false;return failAuth(auth?.error==='board_changed'?'conflicto_revision':(auth?.error||'human_approval_unverified'));
           }
           // Immediate pre-write TOCTOU re-check AFTER await verifier(...) before calling this.post().

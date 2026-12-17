@@ -12,7 +12,7 @@ function authorizeProposal(p){
  out.human_approval={version:2,receipt_id:'hclick-'+randomUUID(),case_id:out.case_id,board_case_id:out.board_case_id,scenario_id:out.scenario_id,proposal_id:out.request_id,action:'ppp_apply_adjustment',base_version:out.revision,payload_hash,channel:'webauthn_l2',credential_id:'cred-receipt-p256',challenge_id:'hchal-'+randomUUID(),sign_count:1,issued_at:new Date(now-1000).toISOString(),expires_at:new Date(now+119000).toISOString(),consumed_at:new Date(now-500).toISOString(),nonce:'a'.repeat(32),signature:'b'.repeat(64)};
  return out;
 }
-const verifyOk=async req=>({ok:true,authorized:true,...req});
+const verifyOk=async req=>({ok:true,authorized:true,write_claimed:true,claim_id:'wclaim-'+req.execution_id,...req});
 const proposal=(overrides={})=>authorizeProposal({request_id:'board-receipt-synthetic',case_id:ID,scenario_id:fixture.activo,revision:fixture.revision,cambios:[{campo:'inTerrenoM2',antes:500,valor:644}],...overrides});
 function setup(){
  let model=copy(fixture),writes=0,cache;model.escenarios.find(e=>e.id===model.activo).inputs.inTerrenoM2=500;

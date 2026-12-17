@@ -230,7 +230,8 @@
       execution_id:executionId
      });
     }catch(err){throw Error(err?.message||'human_approval_unverified');}
-    if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed===false||(auth.write_claimed!==true&&auth.claim_write!==true)||(auth.execution_id!==undefined&&auth.execution_id!==executionId)||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==proposal.request_id||auth.case_id!==proposal.case_id||auth.board_case_id!==saved.caseId||auth.scenario_id!==proposal.scenario_id||auth.action!=='ppp_apply_native_volumes'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
+    // INT-04B: strict confirmation contract — require write_claimed===true, non-empty claim_id, exact execution_id, and exact target/hash match.
+    if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed!==true||typeof auth.claim_id!=='string'||!auth.claim_id.trim()||auth.execution_id!==executionId||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==proposal.request_id||auth.case_id!==proposal.case_id||auth.board_case_id!==saved.caseId||auth.scenario_id!==proposal.scenario_id||auth.action!=='ppp_apply_native_volumes'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
      throw Error(auth?.error==='board_changed'?'conflicto_revision':auth?.error||'human_approval_unverified');
     }
 

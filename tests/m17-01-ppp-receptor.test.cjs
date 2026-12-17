@@ -82,7 +82,7 @@ function signPatrimonialProposal(overrides = {}, now = Date.now()) {
 test('R2-02 Patrimonial (ppp-agent-bridge): rechaza sin human_approval, canal falso, falta de verificador o rechazo del servidor', async () => {
   const {store, writes} = makePatrimonialStore();
   const validProp = signPatrimonialProposal();
-  const verifyOk = async req => ({ok: true, authorized: true, ...req});
+  const verifyOk = async req => ({ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req});
 
   // 1. Missing human_approval -> REJECTED, 0 writes.
   const noApproval = {...validProp};
@@ -124,7 +124,7 @@ test('R2-02 Patrimonial (observación Astra #1 + S10): reintento de trabajo pend
   const verifyAuthorization = async req => {
     verifyCalls++;
     if (!allowServer) return {ok: false, authorized: false, error: 'human_receipt_revoked'};
-    return {ok: true, authorized: true, ...req};
+    return {ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req};
   };
 
   // Force first store.post to fail transiently so store.job remains pending!
@@ -181,7 +181,7 @@ test('R2-02 Patrimonial S10 TOCTOU durante verifyAuthorization: cambio de revisi
       verifyAuthorization: async req => {
         // Financial version changes while waiting for server verification!
         setModel(patrimonialModel('rev-2-midflight', 15000));
-        return {ok: true, authorized: true, ...req};
+        return {ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req};
       }
     }),
     /conflicto_revision/
@@ -279,7 +279,7 @@ test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3)
   assert.equal(rDenied.error, 'human_receipt_revoked');
 
   // 3. Attempting to smuggle reconcile_only:true into yod:ppp:apply -> REJECTED (propuesta_invalida), 0 writes!
-  const smuggle = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, ...req})});
+  const smuggle = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req})});
   const rSmuggle = await smuggle.dispatch({type: 'yod:ppp:apply', proposal: smuggle.buildProp({reconcile_only: true})});
   assert.equal(smuggle.writes.length, 0);
   assert.equal(rSmuggle.error, 'propuesta_invalida');
@@ -295,7 +295,7 @@ test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3)
   const toctou = makeNativeEnv({
     verifyAuthorization: async req => {
       toctou.remember('rev-v2-concurrent');
-      return {ok: true, authorized: true, ...req};
+      return {ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req};
     }
   });
   const rToctou = await toctou.dispatch({type: 'yod:ppp:apply', proposal: toctou.buildProp()});
@@ -303,7 +303,7 @@ test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3)
   assert.equal(rToctou.error, 'conflicto_revision');
 
   // 6. Verified positive flow + durable idempotency + single-use receipt enforcement!
-  const okEnv = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, ...req})});
+  const okEnv = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-' + req.execution_id, ...req})});
   const prop1 = okEnv.buildProp();
   const rOk = await okEnv.dispatch({type: 'yod:ppp:apply', proposal: prop1});
   assert.equal(okEnv.writes.length, 1);
@@ -612,4 +612,89 @@ test('R3-02 Consumo único durable en ambos puentes PPP: 2 instancias concurrent
   assert.equal(nativeWrites, 1);
   assert.equal(natR3.ok, false);
   assert.equal(natR3.error, 'write_already_claimed');
+});
+
+test('INT-04B Contrato estricto de confirmación en ambos receptores PPP: exige write_claimed===true, claim_id no vacío y execution_id exacto (0 escrituras en negativos)', async () => {
+  const badAuthResponses = [
+    {label: 'claim_write:true sin write_claimed:true', build: req => ({...req, ok: true, authorized: true, claim_write: true, claim_id: 'wclaim-1'})},
+    {label: 'write_claimed:false', build: req => ({...req, ok: true, authorized: true, write_claimed: false, claim_write: true, claim_id: 'wclaim-1'})},
+    {label: 'sin claim_id', build: req => ({...req, ok: true, authorized: true, write_claimed: true})},
+    {label: 'claim_id vacío/espacios', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: '   '})},
+    {label: 'sin execution_id', build: req => { const r = {...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1'}; delete r.execution_id; return r; }},
+    {label: 'execution_id distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1', execution_id: 'exec-different-999'})},
+    {label: 'base_version distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1', base_version: 'rev-other'})},
+    {label: 'payload_hash distinto', build: req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-1', payload_hash: '0'.repeat(64)})}
+  ];
+
+  // (A) Patrimonial receptor (ppp-patrimonial-native.js Store.flush via agentBridge.apply)
+  for (const tc of badAuthResponses) {
+    const {store, writes} = makePatrimonialStore();
+    const prop = signPatrimonialProposal({request_id: 'board-' + randomUUID().replace(/-/g, '').padEnd(48, '0').slice(0, 48)});
+    await assert.rejects(
+      () => agentBridge.apply(store, prop, {verifyAuthorization: async req => tc.build(req)}),
+      /human_approval_unverified/,
+      `Patrimonial debe rechazar: ${tc.label}`
+    );
+    assert.equal(writes.length, 0, `Patrimonial debe hacer 0 escrituras en: ${tc.label}`);
+  }
+
+  // (B) Native volumes receptor (ppp-version-bridge.js)
+  const list = [{id: 'esc-def', nombre: 'Defendido', inputs: {inArea: 800}}];
+  const cap = {schema: 2, read: true, write: true, max_volumes: 16, fields: nativeVolumes.fields, allocation_modes: ['preserve', 'built_area'], shared_resources: []};
+  const original = {schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{id: 'body-a', values: Object.fromEntries(nativeVolumes.fields.map(f => [f.id, f.id === 'name' ? 'Torre A' : null]))}]};
+
+  for (const tc of badAuthResponses) {
+    let listener, waiter = null, nativeWrites = 0;
+    const view = {caseId: 'ptm-ruisenor', scenarios: structuredClone(list), active: 'esc-def'};
+    const canonical = {'esc-def': structuredClone(original)};
+    const parent = {postMessage: m => { if (m.receipt && waiter) { const w = waiter; waiter = null; w(m.receipt); } }};
+    const win = {
+      parent,
+      location: {href: 'https://yod.test/potenciales-yod/mixto.html?agent=1', origin: 'https://yod.test'},
+      document: {referrer: 'https://yod.test/yod-portal/despacho3d/index.html'},
+      addEventListener: (_n, f) => { listener = f; },
+      removeEventListener() {}
+    };
+    const bridge = versionBridge.create({
+      modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
+      verifyAuthorization: async req => tc.build(req),
+      applyVolumes: async () => { nativeWrites++; throw Error('must_never_write'); }
+    });
+    bridge.remember({caseId: 'ptm-ruisenor', revision: 'rev-v1', scenarios: list, active: 'esc-def', native: true, volumesByScenario: canonical, volumeCapability: cap});
+    const send = data => listener({source: parent, origin: win.location.origin, data: {version: 1, case_id: 'ptm-ruisenor', board_case_id: 'ptm-ruisenor', nonce: 'n-int04b', ...data}});
+    send({type: 'yod:ppp:hello', agent_case_id: 'torre-ruisenor', scenario_id: 'esc-def'});
+    const now = Date.now();
+    const prop = {
+      kind: 'native_volumes', request_id: 'board-volumes-' + randomUUID().replace(/-/g, '').padEnd(48, '0').slice(0, 48),
+      case_id: 'torre-ruisenor', board_case_id: 'ptm-ruisenor', scenario_id: 'esc-def',
+      revision: 'rev-v1', base_revision: 'rev-v1', base_version: 'rev-v1',
+      motivo: 'INT-04B negativo', before_volumes: structuredClone(original),
+      volumes: (() => { const v = nativeVolumes.project(original); v.volumes[0].values.residential_levels = 8; return v; })(),
+      user_confirmed: true, apply_requested_at: new Date(now - 1000).toISOString(), apply_expires_at: new Date(now + 119000).toISOString()
+    };
+    prop.payload_hash = createHash('sha256').update(versionBridge.canonicalJson(versionBridge.nativeProposalCanonicalPayload(prop)), 'utf8').digest('hex');
+    prop.human_approval = {
+      version: 2, receipt_id: 'hclick-' + randomUUID(), case_id: prop.case_id, board_case_id: prop.board_case_id,
+      scenario_id: prop.scenario_id, proposal_id: prop.request_id, action: 'ppp_apply_native_volumes',
+      base_version: 'rev-v1', payload_hash: prop.payload_hash, channel: 'webauthn_l2',
+      credential_id: 'cred-dir-es256-01', challenge_id: 'hchal-' + randomUUID(), sign_count: 1,
+      issued_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 119000).toISOString(),
+      consumed_at: new Date(now - 500).toISOString(), nonce: 'a'.repeat(32), signature: 'b'.repeat(64)
+    };
+    const res = await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { waiter = null; reject(new Error('receipt_timeout')); }, 2000);
+      waiter = r => { clearTimeout(timer); resolve(r); };
+      send({type: 'yod:ppp:apply', proposal: prop});
+    });
+    assert.equal(res.ok, false, `Volúmenes nativos debe rechazar: ${tc.label}`);
+    assert.equal(res.error, 'human_approval_unverified', `Volúmenes nativos error esperado en: ${tc.label}`);
+    assert.equal(nativeWrites, 0, `Volúmenes nativos debe hacer 0 escrituras en: ${tc.label}`);
+  }
+});
+
+test('INT-05 Contrato de volúmenes PPP: units_per_level conserva etiqueta canónica compartida con Cloud y Portal 3D', () => {
+  assert.equal(nativeVolumes.fields.length, 21);
+  const upl = nativeVolumes.fields.find(f => f.id === 'units_per_level');
+  assert.ok(upl);
+  assert.equal(upl.label, 'Viviendas por planta · promedio');
 });
