@@ -90,12 +90,13 @@
  // Historical boards append new versions and do not record per-version timestamps.
  // Preserve that registration order; never manufacture a date from a label.
  function latestRegistered(value){return versions(value).at(-1).id;}
- function create({modelType,read,win=globalThis.window,volumeContract=null,applyVolumes=null,verifyAuthorization=null,now=Date.now,isClaimActive=null}={}){
+ function create({modelType,read,win=globalThis.window,volumeContract=null,applyVolumes=null,verifyAuthorization=null,now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
   if(!['macrolotes','vertical','patrimonial'].includes(modelType)||typeof read!=='function')throw Error('invalid_adapter');
   let saved=null,defended=null,binding=null,nonce=null,disposed=false,verified=false,focus=null;
   const navigationRequests=new Map(),volumeRequests=new Map(),consumedReceipts=new Map();let volumeBusy=false;
   const navigationTargets=new Set(['plan','terreno','ventas','costos','calendario','volumenes','dArq','dVentas','dCostos','dMacro','dDota','dVolumenes']);
   const verifier=typeof verifyAuthorization==='function'?verifyAuthorization:(typeof win?.YODBoardVerify==='function'?win.YODBoardVerify:null);
+  const claimChecker=typeof isClaimActive==='function'?isClaimActive:(typeof win?.YODClaimFenceCheck==='function'?win.YODClaimFenceCheck:null);
   function observeFocus(event){
    const card=event?.target?.closest?.('.ppp-card[data-card],.card[data-card]');
    if(card){const title=card.querySelector('.ppp-title,h3,h2')?.textContent?.trim()||card.dataset.card;focus={card:card.dataset.card,title:String(title).slice(0,160),fields:[...card.querySelectorAll('input[id]')].map(n=>n.id).filter(k=>/^in[A-Z]\w*$/.test(k))};}
@@ -238,19 +239,24 @@
     const claimExpiresMs=Date.parse(auth.claim_expires_at);
     const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:proposal.request_id,proposal_id:proposal.request_id,receipt_id:approval.receipt_id,case_id:proposal.case_id,board_case_id:saved.caseId,scenario_id:proposal.scenario_id,action:'ppp_apply_native_volumes',base_version:baseVersion,payload_hash:localHash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at};
 
-    // 5. Immediate pre-write TOCTOU & H-02 strict boundary re-check (now < claim_expires_at) AFTER await verifier(...) before calling applyVolumes.
+    // 5. Immediate pre-write TOCTOU, H-02 boundary, and H-01B mandatory fencing re-check AFTER await verifier(...) before calling applyVolumes.
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
     const preWriteNow=now();
     if(!Number.isFinite(claimExpiresMs)||preWriteNow>=claimExpiresMs)throw Error('write_claim_expired');
     if(preWriteNow>=Date.parse(approval.expires_at))throw Error('human_receipt_expired');
-    if(typeof isClaimActive==='function'&&isClaimActive(writeClaim)!==true)throw Error('write_claim_fenced');
+    if(globalThis.YODWriteClaimFence?.isFenced?.(writeClaim))throw Error('write_claim_fenced');
+    if(requireFenceChecker!==false&&typeof claimChecker!=='function')throw Error('write_claim_fence_checker_required');
+    if(typeof claimChecker==='function'&&claimChecker(writeClaim)!==true){
+     globalThis.YODWriteClaimFence?.fence?.(writeClaim);
+     throw Error('write_claim_fenced');
+    }
     const freshContext=getVerifiedContext();
     if(!freshContext||freshContext.scenario_id!==defended||saved.revision!==baseVersion||!volumeContract.equal(proposal.before_volumes,saved.volumes[defended],saved.volumeCapability.max_volumes))throw Error('conflicto_revision');
     if(consumedReceipts.has(approval.receipt_id))throw Error('human_receipt_reused');
     if(volumeRequests.size>=40)throw Error('recibos_pendientes');
 
     // 6. Atomically record single-use receipt & request intent BEFORE transport write, passing full write_claim envelope to definitive writer.
-    if(typeof volumeContract?.assertWriteClaimActive==='function')volumeContract.assertWriteClaimActive(writeClaim,{now,isClaimActive});
+    if(typeof volumeContract?.assertWriteClaimActive==='function')volumeContract.assertWriteClaimActive(writeClaim,{now,isClaimActive:claimChecker,requireFenceChecker});
     consumedReceipts.set(approval.receipt_id,{request_id:proposal.request_id,payload_hash:localHash,fingerprint});
     volumeRequests.set(proposal.request_id,{fingerprint,receipt_id:approval.receipt_id,claim_id:auth.claim_id,execution_id:executionId});
     const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,proposal_id:proposal.request_id,payload_hash:localHash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,write_claim:copy(writeClaim),reconcile:false,write_allowed:true,human_approval:copy(approval)});

@@ -679,17 +679,18 @@
     return {verified:true,ready:true,model_type:'vertical',case_id:caso.caso_id,project_name:volumeIdentity.project_name,scenario_id:escActivo,scenario_name:escGet(escActivo).nombre,revision:sheetModel.revision,native_collection:nativeCollection,native_capability:cap,managed_volume_fields:sheetModel.capabilities?.stages?.managed_volume_fields||[]};
   }
   function syncVolumes(){if(stageEditor&&!stageOperation)stageEditor.setContext(stageContext());const context=volumeContext();if(context)volumeEditor.setContext(context);else if(volumeIdentity&&clave&&!modoLocal&&(caseSelection?.status==='loading'||sheetBusy||sheetPending))volumeEditor.suspend();else volumeEditor.revoke();}
-  async function saveNativeVolumes({context,volumes,request_id,reconcile=false,write_claim=null}){
+  async function saveNativeVolumes({context,volumes,request_id,reconcile=false,write_claim=null,isClaimActive=null}){
     const adapter=window.PPPVolumesNative,source=volumeContext();
     if(!source||source.case_id!==context?.case_id||source.scenario_id!==context?.scenario_id||!reconcile&&source.revision!==context?.revision||reconcile&&!source.native_capability?.read)return {ok:false,error:'volumes_unavailable',request_id};
     const isAgentWrite=!reconcile&&(!!write_claim||/^board-/.test(String(request_id||'')));
+    const claimChecker=typeof isClaimActive==='function'?isClaimActive:(typeof window.YODClaimFenceCheck==='function'?window.YODClaimFenceCheck:null);
     if(isAgentWrite){
-      try{adapter.assertWriteClaimActive(write_claim,{now:Date.now});}
+      try{adapter.assertWriteClaimActive(write_claim,{now:Date.now,isClaimActive:claimChecker,requireFenceChecker:true});}
       catch(err){return {ok:false,error:err?.message||'human_approval_unverified',request_id};}
     }
     let payload;
-    try{payload=volumeOperation?.payload.request_id===request_id?volumeOperation.payload:reconcile?adapter.request({...source,revision:context.revision},volumes,request_id,{readOnly:true}):adapter.request(source,volumes,request_id,{writeClaim:isAgentWrite?write_claim:null,now:Date.now});}
-    catch(err){return {ok:false,error:['write_claim_expired','write_claim_fenced','human_approval_unverified'].includes(err?.message)?err.message:'invalid_volumes',request_id};}
+    try{payload=volumeOperation?.payload.request_id===request_id?volumeOperation.payload:reconcile?adapter.request({...source,revision:context.revision},volumes,request_id,{readOnly:true}):adapter.request(source,volumes,request_id,{writeClaim:isAgentWrite?write_claim:null,now:Date.now,isClaimActive:claimChecker,requireFenceChecker:true});}
+    catch(err){return {ok:false,error:['write_claim_expired','write_claim_fenced','write_claim_fence_checker_required','human_approval_unverified'].includes(err?.message)?err.message:'invalid_volumes',request_id};}
     if(payload.caso_id!==context.case_id||payload.escenario_id!==context.scenario_id||payload.revision_esperada!==context.revision||!adapter.equalDrivers(payload.volumes,volumes))throw Error('volume_operation_changed');
     if(volumeOperation&&JSON.stringify(volumeOperation.payload)!==JSON.stringify(payload))throw Error('volume_operation_pending');
     const detached=reconcile===true&&!volumeOperation;
@@ -705,13 +706,17 @@
       let model;
       if(operation.attempted)model=await transport(()=>apiGet({recurso:'sheet-volumes-receipt',caso_id:payload.caso_id,escenario_id:payload.escenario_id,request_id:payload.request_id}));
       else{
-        if(isAgentWrite)adapter.assertWriteClaimActive(write_claim,{now:Date.now});
+        if(isAgentWrite)adapter.assertWriteClaimActive(write_claim,{now:Date.now,isClaimActive:claimChecker,requireFenceChecker:true});
         operation.attempted=true;model=await transport(()=>apiPost(payload));
       }
       if(!stillCurrent())throw Error('volume_context_changed');
       if(model?.ok===false&&model.error==='operation_rejected'){
         const rejected=await adapter.rejection(model,payload,async text=>{const digest=await window.crypto.subtle.digest('SHA-256',new TextEncoder().encode(text));return [...new Uint8Array(digest)].map(n=>n.toString(16).padStart(2,'0')).join('');});
         if(!stillCurrent())throw Error('volume_context_changed');volumeOperation=null;sheetStatus('El servidor rechazó el cambio antes de escribir · revisa las cantidades');return rejected;
+      }
+      if(model?.ok===false&&['write_claim_fenced','write_claim_expired','write_claim_fence_checker_required','human_approval_unverified'].includes(model.error)){
+        if(model.error==='write_claim_fenced'&&isAgentWrite)adapter.fenceWriteClaim?.(write_claim);
+        volumeOperation=null;return {ok:false,error:model.error,request_id:payload.request_id};
       }
       if(model?.ok===false&&['revision_conflict','conflicto_revision','access_denied','volumes_not_installed','invalid_payload','invalid_collection','invalid_quantity','unsupported_volume_edit'].includes(model.error)){
         volumeOperation=null;return {ok:false,error:['revision_conflict','conflicto_revision'].includes(model.error)?'conflicto_revision':'volumes_unavailable',request_id:payload.request_id};

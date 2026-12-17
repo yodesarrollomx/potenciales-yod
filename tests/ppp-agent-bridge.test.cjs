@@ -5,7 +5,7 @@ function fixture(){return{ok:true,modelo_tipo:'patrimonial',modelo_revision:'pat
  campos:[{id:'inRenta',min:0,max:10000,editable:true,nullable:true,kind:'number'},{id:'inArea',min:0,max:1000,editable:false,nullable:false,kind:'number'}],
  escenarios:[{id:'scenario-base',nombre:'Base sintética',activo:true,esBase:true,inputs:{inRenta:100,inArea:200}}],
  estados:{'scenario-base':{p:{horizonte:1},modeloValido:false,geometriaEstado:'PENDIENTE',rows:[],unidades:[]}}};}
-function setup(){const writes=[],store=new Store({id:'case-synthetic',get:async()=>fixture(),post:async payload=>{writes.push(payload);const m=fixture();m.revision='r2';m.escenarios[0].inputs={...m.escenarios[0].inputs,...payload.inputs};return m;}});store.load(fixture());return{store,writes};}
+function setup(){const writes=[],store=new Store({id:'case-synthetic',isClaimActive:()=>true,get:async()=>fixture(),post:async payload=>{writes.push(payload);const m=fixture();m.revision='r2';m.escenarios[0].inputs={...m.escenarios[0].inputs,...payload.inputs};return m;}});store.load(fixture());return{store,writes};}
 function authorizeProposal(p){
  const out={board_case_id:p.board_case_id||p.case_id,user_confirmed:true,...p};
  const payload_hash=createHash('sha256').update(bridge.canonicalJson(bridge.proposalCanonicalPayload(out)),'utf8').digest('hex');

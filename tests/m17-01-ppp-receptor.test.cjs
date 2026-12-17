@@ -2,10 +2,14 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createHash, randomUUID} = require('node:crypto');
-const {Store, assertWriteClaimActive, createAuthorizedPatrimonialWriter} = require('../ppp-patrimonial-native.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const {Store, assertWriteClaimActive, createAuthorizedPatrimonialWriter, fenceWriteClaim, isWriteClaimFenced, clearWriteClaimFence} = require('../ppp-patrimonial-native.js');
 const agentBridge = require('../ppp-agent-bridge.js');
 const versionBridge = require('../ppp-version-bridge.js');
 const nativeVolumes = require('../ppp-volumes-native.js');
+const caseLoader = require('../ppp-case-loader.js');
 
 function patrimonialModel(revision = 'rev-1', renta = 15000) {
   return {
@@ -29,6 +33,7 @@ function makePatrimonialStore(initialRev = 'rev-1') {
   const writes = [];
   const store = new Store({
     id: 'ptm-gaston-01',
+    isClaimActive: () => true,
     get: async () => structuredClone(current),
     post: async payload => {
       writes.push(structuredClone(payload));
@@ -214,7 +219,7 @@ test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3)
     });
     bridge = versionBridge.create({
       modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
-      verifyAuthorization,
+      verifyAuthorization, isClaimActive: () => true,
       applyVolumes: async req => {
         writes.push(structuredClone(req));
         if (onApply) return onApply({req, remember, canonical});
@@ -357,6 +362,7 @@ test('R3-01 Recuperación patrimonial: Store.restore() preserva y valida autoriz
 
   const makeStore = (extra = {}) => new Store({
     id: 'ptm-gaston-01',
+    isClaimActive: () => true,
     get: async () => structuredClone(remoteModel),
     post: async payload => {
       if (failPost) throw Error('network_dropped');
@@ -502,6 +508,7 @@ test('R3-02 Consumo único durable en ambos puentes PPP: 2 instancias concurrent
   const makePatStore = () => {
     const s = new Store({
       id: 'ptm-gaston-01',
+      isClaimActive: () => true,
       get: async () => patrimonialModel('rev-1', 15000),
       post: async payload => {
         patWrites++;
@@ -559,7 +566,7 @@ test('R3-02 Consumo único durable en ambos puentes PPP: 2 instancias concurrent
     const remember = (revision = 'rev-v1') => bridge.remember({caseId: 'ptm-ruisenor', revision, scenarios: list, active: 'esc-def', native: true, volumesByScenario: canonical, volumeCapability: cap});
     bridge = versionBridge.create({
       modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
-      verifyAuthorization: makeServerVerifier(),
+      verifyAuthorization: makeServerVerifier(), isClaimActive: () => true,
       applyVolumes: async req => {
         nativeWrites++;
         const full = {...req.volumes, volumes: req.volumes.volumes.map(row => ({id: row.id, values: {...original.volumes[0].values, ...row.values, units: 14}}))};
@@ -664,7 +671,7 @@ test('INT-04B Contrato estricto de confirmación en ambos receptores PPP: exige 
     };
     const bridge = versionBridge.create({
       modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
-      verifyAuthorization: async req => tc.build(req),
+      verifyAuthorization: async req => tc.build(req), isClaimActive: () => true,
       applyVolumes: async () => { nativeWrites++; throw Error('must_never_write'); }
     });
     bridge.remember({caseId: 'ptm-ruisenor', revision: 'rev-v1', scenarios: list, active: 'esc-def', native: true, volumesByScenario: canonical, volumeCapability: cap});
@@ -713,10 +720,11 @@ test('H-02 / O1-06 Frontera temporal exacta 29,999 / 30,000 / 30,001 ms en ambos
       lastWire = structuredClone(payload);
       return patrimonialModel('rev-after-1', payload.inputs.inRenta);
     };
-    const guardedPost = createAuthorizedPatrimonialWriter(rawPost, {now: () => clock});
+    const guardedPost = createAuthorizedPatrimonialWriter(rawPost, {now: () => clock, isClaimActive: () => true});
     const store = new Store({
       id: 'ptm-gaston-01',
       now: () => clock,
+      isClaimActive: () => true,
       get: async () => patrimonialModel('rev-1', 15000),
       post: guardedPost
     });
@@ -758,10 +766,10 @@ test('H-02 / O1-06 Frontera temporal exacta 29,999 / 30,000 / 30,001 ms en ambos
     const guardedPost = createAuthorizedPatrimonialWriter(async payload => {
       // Simulate latency crossing into 30,000 ms right at persistence layer!
       clock = t0 + 30000;
-      assertWriteClaimActive(payload.write_claim, {now: () => clock});
+      assertWriteClaimActive(payload.write_claim, {now: () => clock, isClaimActive: () => true});
       return rawPost(payload);
-    }, {now: () => clock});
-    const store = new Store({id: 'ptm-gaston-01', now: () => clock, get: async () => patrimonialModel('rev-1', 15000), post: guardedPost});
+    }, {now: () => clock, isClaimActive: () => true});
+    const store = new Store({id: 'ptm-gaston-01', now: () => clock, isClaimActive: () => true, get: async () => patrimonialModel('rev-1', 15000), post: guardedPost});
     store.load(patrimonialModel('rev-1', 15000));
     const prop = signPatrimonialProposal({request_id: 'board-' + randomUUID().replace(/-/g, '').padEnd(48, '0').slice(0, 48)}, t0);
     await assert.rejects(
@@ -801,11 +809,11 @@ test('H-02 / O1-06 Frontera temporal exacta 29,999 / 30,000 / 30,001 ms en ambos
       canonical['esc-def'] = full;
       bridge.remember({caseId: 'ptm-ruisenor', revision: 'rev-v2', scenarios: list, active: 'esc-def', native: true, volumesByScenario: canonical, volumeCapability: cap});
       return {ok: true, request_id: req.request_id, case_id: 'ptm-ruisenor', scenario_id: 'esc-def', base_revision: 'rev-v1', revision: 'rev-v2', native_collection: full, calculated: true};
-    }, {now: () => clock});
+    }, {now: () => clock, isClaimActive: () => true});
 
     const bridge = versionBridge.create({
       modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
-      now: () => clock,
+      now: () => clock, isClaimActive: () => true,
       verifyAuthorization: async req => {
         clock = t0 + elapsedMs;
         return {...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-nat-' + elapsedMs, claim_state: 'reserved', claim_expires_at: claimExpiresIso};
@@ -846,7 +854,7 @@ test('H-02 / O1-06 Frontera temporal exacta 29,999 / 30,000 / 30,001 ms en ambos
       assert.equal(lastReq.proposal_id, prop.request_id);
       assert.equal(lastReq.payload_hash, prop.payload_hash);
       // Verify ppp-volumes-native.request carries full claim metadata to Sheets!
-      const sheetPayload = nativeVolumes.request(lastReq.context, lastReq.volumes, lastReq.request_id, {writeClaim: lastReq.write_claim, now: () => clock});
+      const sheetPayload = nativeVolumes.request(lastReq.context, lastReq.volumes, lastReq.request_id, {writeClaim: lastReq.write_claim, now: () => clock, isClaimActive: () => true});
       assert.equal(sheetPayload.claim_id, 'wclaim-nat-29999');
       assert.equal(sheetPayload.claim_state, 'reserved');
       assert.equal(sheetPayload.claim_expires_at, claimExpiresIso);
@@ -862,4 +870,200 @@ test('INT-05 Contrato de volúmenes PPP: units_per_level conserva etiqueta canó
   const upl = nativeVolumes.fields.find(f => f.id === 'units_per_level');
   assert.ok(upl);
   assert.equal(upl.label, 'Viviendas por planta · promedio');
+});
+
+test('FINAL-04 / H-01B Fencing obligatorio (fail-closed) en escritores PPP efectivos, mixto.html y contratos GAS Sheets (0 escrituras)', async () => {
+  clearWriteClaimFence();
+  const t0 = Date.parse('2026-12-17T21:00:00.000Z');
+  const expIso = new Date(t0 + 30000).toISOString();
+  const prop = signPatrimonialProposal({request_id: 'board-' + 'd'.repeat(48)}, t0);
+  const validClaim = {
+    claim_id: 'wclaim-final04-1',
+    execution_id: 'exec-final04-1',
+    request_id: prop.request_id,
+    proposal_id: prop.request_id,
+    receipt_id: prop.human_approval.receipt_id,
+    case_id: 'gaston-madrid',
+    board_case_id: 'ptm-gaston-01',
+    scenario_id: 'esc-base',
+    action: 'ppp_apply_adjustment',
+    base_version: 'rev-1',
+    payload_hash: prop.payload_hash,
+    claim_state: 'reserved',
+    claim_expires_at: expIso
+  };
+
+  // 1. Omitting isClaimActive MUST fail closed (write_claim_fence_checker_required) with 0 writes across ALL PPP writers!
+  assert.throws(() => assertWriteClaimActive(validClaim, {now: () => t0 + 1000}), /write_claim_fence_checker_required/);
+  assert.throws(() => nativeVolumes.assertWriteClaimActive(validClaim, {now: () => t0 + 1000}), /write_claim_fence_checker_required/);
+
+  let patRawCalls = 0;
+  const patNoChecker = createAuthorizedPatrimonialWriter(async () => { patRawCalls++; return patrimonialModel('rev-bad', 19200); }, {now: () => t0 + 1000});
+  await assert.rejects(() => patNoChecker({tipo: 'sheet-cantidades', request_id: prop.request_id, payload_hash: prop.payload_hash, claim_id: validClaim.claim_id, execution_id: validClaim.execution_id, write_claim: validClaim}), /write_claim_fence_checker_required/);
+  assert.equal(patRawCalls, 0);
+
+  let natRawCalls = 0;
+  const natNoChecker = nativeVolumes.createAuthorizedNativeVolumeWriter(async () => { natRawCalls++; return {ok: true}; }, {now: () => t0 + 1000});
+  await assert.rejects(() => natNoChecker({request_id: prop.request_id, payload_hash: prop.payload_hash, claim_id: validClaim.claim_id, execution_id: validClaim.execution_id, write_claim: validClaim, reconcile: false}), /write_claim_fence_checker_required/);
+  assert.equal(natRawCalls, 0);
+
+  // Store.flush without isClaimActive -> fails closed, 0 writes!
+  let storeNoCheckerWrites = 0;
+  const storeNoChecker = new Store({id: 'ptm-gaston-01', now: () => t0 + 1000, get: async () => patrimonialModel('rev-1', 15000), post: async () => { storeNoCheckerWrites++; return patrimonialModel('rev-bad', 19200); }});
+  storeNoChecker.load(patrimonialModel('rev-1', 15000));
+  await assert.rejects(() => agentBridge.apply(storeNoChecker, prop, {
+    now: () => t0 + 1000,
+    verifyAuthorization: async req => ({...req, ok: true, authorized: true, write_claimed: true, claim_id: 'wclaim-nochecker', claim_state: 'reserved', claim_expires_at: expIso})
+  }), /write_claim_fence_checker_required/);
+  assert.equal(storeNoCheckerWrites, 0);
+
+  // 2. Fenced claim_id OR execution_id in shared YODWriteClaimFence registry is rejected EVEN IF isClaimActive returns true (0 writes)!
+  fenceWriteClaim('wclaim-fenced-by-id');
+  assert.equal(isWriteClaimFenced({claim_id: 'wclaim-fenced-by-id'}), true);
+  assert.equal(nativeVolumes.isWriteClaimFenced({claim_id: 'wclaim-fenced-by-id'}), true);
+  fenceWriteClaim(null, 'exec-fenced-by-exec');
+
+  const patWithChecker = createAuthorizedPatrimonialWriter(async () => { patRawCalls++; return patrimonialModel('rev-bad', 19200); }, {now: () => t0 + 1000, isClaimActive: () => true});
+  await assert.rejects(() => patWithChecker({tipo: 'sheet-cantidades', request_id: prop.request_id, payload_hash: prop.payload_hash, claim_id: 'wclaim-fenced-by-id', execution_id: 'exec-fresh', write_claim: {...validClaim, claim_id: 'wclaim-fenced-by-id', execution_id: 'exec-fresh'}}), /write_claim_fenced/);
+  await assert.rejects(() => patWithChecker({tipo: 'sheet-cantidades', request_id: prop.request_id, payload_hash: prop.payload_hash, claim_id: 'wclaim-fresh', execution_id: 'exec-fenced-by-exec', write_claim: {...validClaim, claim_id: 'wclaim-fresh', execution_id: 'exec-fenced-by-exec'}}), /write_claim_fenced/);
+  assert.equal(patRawCalls, 0);
+
+  const natWithChecker = nativeVolumes.createAuthorizedNativeVolumeWriter(async () => { natRawCalls++; return {ok: true}; }, {now: () => t0 + 1000, isClaimActive: () => true});
+  await assert.rejects(() => natWithChecker({request_id: prop.request_id, payload_hash: prop.payload_hash, claim_id: 'wclaim-fenced-by-id', execution_id: 'exec-fresh', write_claim: {...validClaim, claim_id: 'wclaim-fenced-by-id', execution_id: 'exec-fresh'}, reconcile: false}), /write_claim_fenced/);
+  assert.equal(natRawCalls, 0);
+
+  // 3. mixto.html:saveNativeVolumes rejects omitted checker AND fenced claim on agent writes with 0 POSTs!
+  const html = fs.readFileSync(path.join(__dirname, '../mixto.html'), 'utf8');
+  const saveCode = html.slice(html.indexOf('  async function saveNativeVolumes('), html.indexOf('  function sheetStatus(', html.indexOf('  async function saveNativeVolumes(')));
+  const cap = {schema: 2, read: true, write: true, max_volumes: 16, fields: nativeVolumes.fields, allocation_modes: ['preserve', 'built_area'], shared_resources: []};
+  const col = {schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{id: 'vol-a', values: Object.fromEntries(nativeVolumes.fields.map(f => [f.id, f.id === 'name' ? 'Torre A' : f.id === 'residential_levels' ? 4 : null]))}]};
+  const mixtoModel = {ok: true, caso_id: 'ptm-ruisenor', revision: 'rev-v1', activo: 'esc-def', escenarios: [{id: 'esc-def', nombre: 'Def', inputs: {inArea: 100}}], estados: {'esc-def': {p: {}}}, capabilities: {volumes: cap}, volumes_by_scenario: {'esc-def': col}};
+  const mixtoCtx = {verified: true, ready: true, model_type: 'vertical', case_id: 'ptm-ruisenor', scenario_id: 'esc-def', revision: 'rev-v1', native_collection: col, native_capability: cap};
+  let mixtoPosts = 0;
+  const sandbox = {
+    Date: {now: () => t0 + 1000}, setTimeout, clearTimeout,
+    window: {PPPVolumesNative: nativeVolumes, PPPCaseLoader: caseLoader},
+    volumeOperation: null, sheetModel: mixtoModel, sheetBusy: false, sheetNeedsRefresh: false, sheetPending: null,
+    volumeIdentity: {case_id: 'ptm-ruisenor'}, caso: {caso_id: 'ptm-ruisenor'}, escActivo: 'esc-def', clave: 'k', modoLocal: false, caseSelection: null,
+    volumeContext: () => ({...mixtoCtx}), sheetStatus: () => {}, apiPost: async () => { mixtoPosts++; return mixtoModel; },
+    apiGet: async () => mixtoModel, acceptSheetModel: () => true, syncVolumes: () => {}, versionBridge: {publish: () => {}}
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(saveCode, sandbox);
+  const agentVolClaim = {...validClaim, request_id: 'board-vol-' + '1'.repeat(40), proposal_id: 'board-vol-' + '1'.repeat(40), action: 'ppp_apply_native_volumes', board_case_id: 'ptm-ruisenor', scenario_id: 'esc-def', base_version: 'rev-v1'};
+  const rMixtoNoChecker = await sandbox.saveNativeVolumes({context: mixtoCtx, volumes: nativeVolumes.project(col), request_id: agentVolClaim.request_id, write_claim: agentVolClaim});
+  assert.equal(rMixtoNoChecker.ok, false);
+  assert.equal(rMixtoNoChecker.error, 'write_claim_fence_checker_required');
+  assert.equal(mixtoPosts, 0);
+
+  const rMixtoFenced = await sandbox.saveNativeVolumes({context: mixtoCtx, volumes: nativeVolumes.project(col), request_id: agentVolClaim.request_id, write_claim: {...agentVolClaim, claim_id: 'wclaim-fenced-by-id'}, isClaimActive: () => true});
+  assert.equal(rMixtoFenced.ok, false);
+  assert.equal(rMixtoFenced.error, 'write_claim_fenced');
+  assert.equal(mixtoPosts, 0);
+
+  // 4. Real GAS Sheets contracts (PPPVolumes.gs + PPPFinancialClaims.gs): reconcileClaim / reconcilePatrimonial atomically fence in Sheets,
+  // and subsequent late write with that claim_id OR execution_id is rejected with write_claim_fenced and 0 business writes!
+  class Sheet {
+    constructor(name) { this.name = name; this.data = []; }
+    getLastRow() { return this.data.length; }
+    getSheetId() { return this.name.length; }
+    appendRow(row) { this.data.push(JSON.parse(JSON.stringify(row))); }
+    getRange(r, c, h = 1, w = 1) {
+      return {
+        getValues: () => Array.from({length: h}, (_, i) => Array.from({length: w}, (_, j) => this.data[r - 1 + i]?.[c - 1 + j] ?? '')),
+        setValues: vals => { vals.forEach((row, i) => { this.data[r - 1 + i] ||= []; row.forEach((v, j) => { this.data[r - 1 + i][c - 1 + j] = v; }); }); }
+      };
+    }
+  }
+  const gasCtx = vm.createContext({console});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../server/PPPVolumes.gs'), 'utf8'), gasCtx, {filename: 'PPPVolumes.gs'});
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../server/PPPFinancialClaims.gs'), 'utf8'), gasCtx, {filename: 'PPPFinancialClaims.gs'});
+
+  // (4a) PPPVolumes.gs sheet-volumes-receipt fencing + late write rejection (0 writes)
+  const volSheets = new Map();
+  const volSs = {getSheetByName: n => volSheets.get(n), insertSheet: n => { const s = new Sheet(n); volSheets.set(n, s); return s; }};
+  let gasClock = t0 + 35000; // 35s (> 30s lease expiry!)
+  let gasVolWrites = 0;
+  const gasVolNative = {'esc-def': {schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{id: 'vol-a', values: Object.fromEntries(gasCtx.PPPVolumes.fields().map(f => [f.id, f.type === 'text' ? 'Torre A' : f.derived ? 10 : 5]))}]}};
+  const volSvc = gasCtx.PPPVolumes.createService({
+    authorize: () => ({ss: volSs, actor: 'direccion@aurumarquitectos.com', caso_id: 'ptm-ruisenor', type: 'VERTICAL', scenarios: ['esc-def'], can_write: true, can_install: false}),
+    revision: () => 'rev-v1',
+    readModel: () => ({ok: true, caso_id: 'ptm-ruisenor', revision: 'rev-v1', activo: 'esc-def'}),
+    readCollection: (_c, sc) => JSON.parse(JSON.stringify(gasVolNative[sc])),
+    sharedResources: () => [],
+    writeDrivers: () => { gasVolWrites++; },
+    validateWrite: () => true,
+    withLock: fn => fn(),
+    hash: text => createHash('sha256').update(text).digest('hex'),
+    audit: () => {},
+    protectLedger: () => {},
+    flush: () => {},
+    now: () => new Date(gasClock).toISOString()
+  });
+  const volRec = volSvc.reconcileClaim({
+    case_id: 'torre-ruisenor', caso_id: 'ptm-ruisenor', escenario_id: 'esc-def',
+    request_id: agentVolClaim.request_id, claim_id: 'wclaim-gas-vol-1', execution_id: 'exec-gas-vol-1',
+    base_version: 'rev-v1', payload_hash: validClaim.payload_hash, claim_expires_at: expIso
+  });
+  assert.equal(volRec.ok, true);
+  assert.equal(volRec.authoritative, true);
+  assert.equal(volRec.status, 'not_applied');
+  assert.equal(volRec.fenced, true);
+  assert.equal(volRec.fenced_claim_id, 'wclaim-gas-vol-1');
+  assert.equal(volRec.fenced_execution_id, 'exec-gas-vol-1');
+  assert.ok(volSheets.get('Volumenes_Fencing'), 'Volumenes_Fencing tab created durably in Sheets');
+
+  // Even if clock appears before expiry on a rogue/skewed late write, Sheets Volumenes_Fencing blocks it with 0 writes!
+  gasClock = t0 + 5000;
+  const lateVolWrite = volSvc.write({
+    tipo_desarrollo: 'VERTICAL', caso_id: 'ptm-ruisenor', escenario_id: 'esc-def',
+    request_id: agentVolClaim.request_id, revision_esperada: 'rev-v1',
+    volumes: JSON.parse(JSON.stringify(gasCtx.PPPVolumes.project(gasVolNative['esc-def']))),
+    claim_id: 'wclaim-gas-vol-1', execution_id: 'exec-gas-vol-1', claim_state: 'reserved',
+    claim_expires_at: expIso, payload_hash: validClaim.payload_hash
+  });
+  assert.equal(lateVolWrite.ok, false);
+  assert.equal(lateVolWrite.error, 'write_claim_fenced');
+  assert.equal(gasVolWrites, 0);
+
+  // (4b) PPPFinancialClaims.gs sheet-cantidades-receipt + reconcileBoardWrite fencing + late write rejection (0 writes)
+  const patSheets = new Map();
+  const patSs = {getSheetByName: n => patSheets.get(n), insertSheet: n => { const s = new Sheet(n); patSheets.set(n, s); return s; }};
+  let gasPatWrites = 0;
+  let patRev = 'rev-1';
+  gasClock = t0 + 35000;
+  const finSvc = gasCtx.PPPFinancialClaims.createService({
+    authorize: () => ({ss: patSs, actor: 'direccion@aurumarquitectos.com', caso_id: 'ptm-gaston-01', can_write: true}),
+    revision: () => patRev,
+    readModel: () => patrimonialModel(patRev, 15000),
+    writeInputs: () => { gasPatWrites++; patRev = 'rev-2'; },
+    reconcileVolumes: d => volSvc.reconcileClaim(d),
+    withLock: fn => fn(),
+    protectLedger: () => {},
+    flush: () => {},
+    now: () => new Date(gasClock).toISOString()
+  });
+  const patRec = finSvc.reconcileBoardWrite({
+    recurso: 'sheet-cantidades-receipt', case_id: 'gaston-madrid', caso_id: 'ptm-gaston-01',
+    escenario_id: 'esc-base', request_id: prop.request_id, claim_id: 'wclaim-gas-pat-1',
+    execution_id: 'exec-gas-pat-1', base_version: 'rev-1', payload_hash: prop.payload_hash, claim_expires_at: expIso
+  });
+  assert.equal(patRec.ok, true);
+  assert.equal(patRec.authoritative, true);
+  assert.equal(patRec.status, 'not_applied');
+  assert.equal(patRec.fenced, true);
+  assert.ok(patSheets.get('Cantidades_Fencing'), 'Cantidades_Fencing tab created durably in Sheets');
+
+  gasClock = t0 + 5000;
+  const latePatWrite = finSvc.writePatrimonial({
+    tipo: 'sheet-cantidades', caso_id: 'ptm-gaston-01', escenario_id: 'esc-base',
+    request_id: prop.request_id, revision_esperada: 'rev-1', inputs: {inRenta: 19200},
+    claim_id: 'wclaim-gas-pat-1', execution_id: 'exec-gas-pat-1', claim_state: 'reserved',
+    claim_expires_at: expIso, payload_hash: prop.payload_hash
+  });
+  assert.equal(latePatWrite.ok, false);
+  assert.equal(latePatWrite.error, 'write_claim_fenced');
+  assert.equal(gasPatWrites, 0);
+
+  clearWriteClaimFence();
 });

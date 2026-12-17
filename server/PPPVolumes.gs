@@ -4,8 +4,9 @@
  */
 var PPPVolumes = (function () {
   'use strict';
-  var MAX = 16, OPS = 'Volumenes_Operaciones';
+  var MAX = 16, OPS = 'Volumenes_Operaciones', FENCE = 'Volumenes_Fencing';
   var OP_HEADERS = ['request_id', 'caso_id', 'escenario_id', 'actor', 'base_revision', 'payload_hash', 'estado', 'result_revision', 'receipt_json', 'before_json', 'after_json', 'creado', 'actualizado'];
+  var FENCE_HEADERS = ['claim_id', 'execution_id', 'request_id', 'caso_id', 'escenario_id', 'actor', 'base_revision', 'payload_hash', 'estado', 'claim_expires_at', 'fenced_at'];
   // A:U of the native program. Limits below are transport limits, not planning law.
   var DEFINITIONS = [
     ['name', 'Nombre', 'text', null, null, false],
@@ -79,6 +80,12 @@ var PPPVolumes = (function () {
     if (sheet && !same(sheet.getRange(1, 1, 1, OP_HEADERS.length).getValues()[0], OP_HEADERS)) fault('schema_conflict');
     return sheet;
   }
+  function fenceTable(ss, create) {
+    var sheet = ss.getSheetByName(FENCE);
+    if (!sheet && create) { sheet = ss.insertSheet(FENCE); sheet.getRange(1, 1, 1, FENCE_HEADERS.length).setValues([FENCE_HEADERS]); }
+    if (sheet && !same(sheet.getRange(1, 1, 1, FENCE_HEADERS.length).getValues()[0], FENCE_HEADERS)) fault('schema_conflict');
+    return sheet;
+  }
   function requestIdentity(d) { if (!plain(d)) fault('invalid_payload'); return { caso_id: identity(d.caso_id), escenario_id: identity(d.escenario_id), request_id: identity(d.request_id) }; }
   function createService(host) {
     ['authorize', 'revision', 'readModel', 'readCollection', 'sharedResources', 'writeDrivers', 'validateWrite', 'withLock', 'hash', 'audit', 'protectLedger', 'flush'].forEach(function (key) { if (typeof host[key] !== 'function') fault('missing_host_' + key); });
@@ -90,14 +97,78 @@ var PPPVolumes = (function () {
       if (intent === 'install' && ctx.can_install !== true) fault('owner_required');
       ctx.scenario_id = d.escenario_id; return ctx;
     }
-    function opFind(ss, id, actor) {
+    function opFind(ss, id, actor, allowAnyActor) {
       var sheet = table(ss, false), data = sheet && sheet.getLastRow() > 1 ? sheet.getRange(2, 1, sheet.getLastRow() - 1, OP_HEADERS.length).getValues() : [], matches = [];
       data.forEach(function (r, i) { if (String(r[0]) === id.request_id) matches.push({ sheet: sheet, row: i + 2, value: r }); });
       if (matches.length > 1) fault('duplicate_operation');
       var op = matches[0];
       if (op && (op.value[1] !== id.caso_id || op.value[2] !== id.escenario_id)) fault('request_context_mismatch');
-      if (op && op.value[3] !== actor) fault('request_actor_mismatch');
+      if (op && !allowAnyActor && op.value[3] !== actor) fault('request_actor_mismatch');
       return op || null;
+    }
+    function fenceRows(ss) {
+      if (!ss) return [];
+      var sheet = fenceTable(ss, false);
+      if (!sheet || sheet.getLastRow() <= 1) return [];
+      var data = sheet.getRange(2, 1, sheet.getLastRow() - 1, FENCE_HEADERS.length).getValues();
+      return data.map(function (r, i) { return { sheet: sheet, row: i + 2, value: r }; });
+    }
+    function findFence(ss, claimId, executionId) {
+      var rows = fenceRows(ss), found = null;
+      rows.forEach(function (entry) {
+        var cMatch = claimId && String(entry.value[0]) === claimId;
+        var eMatch = executionId && String(entry.value[1]) === executionId;
+        if (cMatch || eMatch) {
+          if (!found || entry.value[8] === 'fenced') found = entry;
+        }
+      });
+      return found;
+    }
+    function findFenceByRequest(ss, requestId) {
+      var rows = fenceRows(ss), found = null;
+      rows.forEach(function (entry) {
+        if (String(entry.value[2]) === requestId) found = entry;
+      });
+      return found;
+    }
+    function recordFence(ctx, entry) {
+      var sheet = fenceTable(ctx.ss, true);
+      host.protectLedger(ctx, sheet);
+      var existing = findFence(ctx.ss, entry.claim_id, entry.execution_id);
+      if (existing) {
+        if (existing.value[8] === 'fenced' && entry.estado !== 'fenced') fault('write_claim_fenced');
+        if (existing.value[8] === 'confirmed' && entry.estado === 'fenced') return existing;
+        existing.value[8] = entry.estado;
+        if (entry.fenced_at) existing.value[10] = entry.fenced_at;
+        existing.sheet.getRange(existing.row, 1, 1, FENCE_HEADERS.length).setValues([existing.value]);
+        host.flush();
+        return existing;
+      }
+      var row = [entry.claim_id, entry.execution_id, entry.request_id, entry.caso_id, entry.escenario_id, entry.actor, entry.base_revision, entry.payload_hash, entry.estado, entry.claim_expires_at, entry.fenced_at || ''];
+      sheet.appendRow(row);
+      host.flush();
+      return { sheet: sheet, row: sheet.getLastRow(), value: row };
+    }
+    function validateAgentWriteClaim(d, ctx, id) {
+      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || /^board-/.test(String(id.request_id || '')));
+      if (!isAgent) return null;
+      var wc = plain(d.write_claim) ? d.write_claim : d;
+      if (wc.claim_state !== 'reserved') fault('human_approval_unverified');
+      var claimId = identity(wc.claim_id), executionId = identity(wc.execution_id);
+      if (wc.proposal_id !== undefined && wc.proposal_id !== id.request_id) fault('human_approval_unverified');
+      if (d.proposal_id !== undefined && d.proposal_id !== id.request_id) fault('human_approval_unverified');
+      if (d.claim_id !== undefined && d.claim_id !== claimId) fault('human_approval_unverified');
+      if (d.execution_id !== undefined && d.execution_id !== executionId) fault('human_approval_unverified');
+      var proposalHash = typeof wc.payload_hash === 'string' ? wc.payload_hash : (typeof d.payload_hash === 'string' ? d.payload_hash : '');
+      if (!/^[a-f0-9]{64}$/.test(proposalHash)) fault('payload_hash_mismatch');
+      if (d.payload_hash !== undefined && d.payload_hash !== proposalHash) fault('payload_hash_mismatch');
+      var expIso = wc.claim_expires_at, expMs = typeof expIso === 'string' ? Date.parse(expIso) : NaN;
+      if (!isFinite(expMs)) fault('human_approval_unverified');
+      var nowMs = Date.parse(now());
+      if (!isFinite(nowMs) || nowMs >= expMs) fault('write_claim_expired');
+      var priorFence = findFence(ctx.ss, claimId, executionId);
+      if (priorFence && priorFence.value[8] === 'fenced') fault('write_claim_fenced');
+      return { claim_id: claimId, execution_id: executionId, request_id: id.request_id, caso_id: id.caso_id, escenario_id: id.escenario_id, actor: ctx.actor, base_revision: d.revision_esperada, payload_hash: proposalHash, claim_expires_at: expIso };
     }
     function opUpdate(op, revision, receipt) {
       op.value[6] = 'confirmed'; op.value[7] = revision; op.value[8] = JSON.stringify(receipt); op.value[12] = now();
@@ -157,12 +228,20 @@ var PPPVolumes = (function () {
       var result = response(ctx, receipt);
       if (!result.ok || result.volume_receipt_status === 'superseded') fault('revision_changed');
       host.audit({ action: 'sheet-volumes', actor: op.value[3], caso_id: ctx.caso_id, escenario_id: op.value[2], request_id: op.value[0], base_revision: op.value[4], result_revision: revision, before: JSON.parse(op.value[9]), after: actual, state: 'confirmed' });
-      opUpdate(op, revision, receipt); return result;
+      opUpdate(op, revision, receipt);
+      var fenceEntry = findFenceByRequest(ctx.ss, op.value[0]);
+      if (fenceEntry && fenceEntry.value[8] === 'active') {
+        fenceEntry.value[8] = 'confirmed';
+        fenceEntry.sheet.getRange(fenceEntry.row, 1, 1, FENCE_HEADERS.length).setValues([fenceEntry.value]);
+        host.flush();
+      }
+      return result;
     }
     function guarded(fn) { try { return host.withLock(fn); } catch (e) { return { ok: false, error: e.code || 'operation_pending' }; } }
     function write(d) { return guarded(function () {
       var id = requestIdentity(d), ctx = context(d, 'write');
       if (d.tipo_desarrollo !== 'VERTICAL' || typeof d.revision_esperada !== 'string' || !d.revision_esperada) fault('invalid_request');
+      var agentClaim = validateAgentWriteClaim(d, ctx, id);
       var desired = normalize(d.volumes, false), payload = host.hash(stable({ actor: ctx.actor, caso_id: id.caso_id, escenario_id: id.escenario_id, base_revision: d.revision_esperada, volumes: desired })), old = opFind(ctx.ss, id, ctx.actor);
       if (old) {
         if (old.value[5] !== payload) fault('request_payload_mismatch');
@@ -175,6 +254,7 @@ var PPPVolumes = (function () {
       if (desired.volumes.length < before.volumes.length || before.volumes.some(function (v, i) { return desired.volumes[i].id !== v.id; })) return rejectPrewrite(ctx, id, d.revision_esperada, payload, desired, before, 'volume_identity_conflict');
       try { if (host.validateWrite(ctx, before, desired) !== true) fault('unsupported_volume_edit'); }
       catch (preflight) { return rejectPrewrite(ctx, id, d.revision_esperada, payload, desired, before, preflight.code || 'unsupported_volume_edit'); }
+      if (agentClaim) recordFence(ctx, { claim_id: agentClaim.claim_id, execution_id: agentClaim.execution_id, request_id: agentClaim.request_id, caso_id: agentClaim.caso_id, escenario_id: agentClaim.escenario_id, actor: agentClaim.actor, base_revision: agentClaim.base_revision, payload_hash: agentClaim.payload_hash, estado: 'active', claim_expires_at: agentClaim.claim_expires_at, fenced_at: '' });
       var ledger = table(ctx.ss, true), stamp = now(); host.protectLedger(ctx, ledger);
       var record = [id.request_id, id.caso_id, id.escenario_id, ctx.actor, d.revision_esperada, payload, 'pending', '', '', JSON.stringify(before), JSON.stringify(desired), stamp, stamp];
       ledger.appendRow(record); host.flush(); var op = { sheet: ledger, row: ledger.getLastRow(), value: record };
@@ -200,6 +280,62 @@ var PPPVolumes = (function () {
       if (op.value[6] === 'rejected') return rejected(op);
       return finish(ctx, op); // readback only, no driver write
     }); }
+    function reconcileClaim(d) { return guarded(function () {
+      if (!plain(d)) fault('invalid_payload');
+      var casoId = identity(d.caso_id || d.board_case_id);
+      var escenarioId = identity(d.escenario_id || d.scenario_id);
+      var requestId = identity(d.request_id || d.proposal_id);
+      var caseId = identity(d.case_id || casoId);
+      var claimId = identity(d.claim_id);
+      var executionId = identity(d.execution_id);
+      var baseVersion = typeof d.base_version === 'string' && d.base_version ? d.base_version : fault('invalid_request');
+      var payloadHash = typeof d.payload_hash === 'string' && /^[a-f0-9]{64}$/.test(d.payload_hash) ? d.payload_hash : fault('payload_hash_mismatch');
+      var expIso = d.claim_expires_at, expMs = typeof expIso === 'string' ? Date.parse(expIso) : NaN;
+      if (!isFinite(expMs)) fault('invalid_request');
+      var authReq = Object.assign({}, d, { caso_id: casoId, escenario_id: escenarioId, request_id: requestId });
+      var ctx = context(authReq, 'read');
+      var fetchedAt = now(), nowMs = Date.parse(fetchedAt), currentRev = host.revision(ctx.ss);
+      var baseReply = {
+        ok: true, authoritative: true, recurso: 'sheet-volumes-receipt',
+        case_id: caseId, caso_id: casoId, board_case_id: casoId,
+        escenario_id: escenarioId, scenario_id: escenarioId,
+        request_id: requestId, proposal_id: requestId,
+        claim_id: claimId, execution_id: executionId,
+        base_version: baseVersion, payload_hash: payloadHash,
+        current_revision: currentRev, fetched_at: fetchedAt
+      };
+      var op = opFind(ctx.ss, { caso_id: casoId, escenario_id: escenarioId, request_id: requestId }, ctx.actor, true);
+      var fenceEntry = findFenceByRequest(ctx.ss, requestId) || findFence(ctx.ss, claimId, executionId);
+      if (op) {
+        if (op.value[4] !== baseVersion) return Object.assign({}, baseReply, { status: 'uncertain', reason: 'base_version_mismatch' });
+        if (fenceEntry && fenceEntry.value[7] && fenceEntry.value[7] !== payloadHash) return Object.assign({}, baseReply, { status: 'uncertain', reason: 'payload_hash_mismatch' });
+        if (op.value[6] === 'confirmed') {
+          var rec = op.value[8] ? JSON.parse(op.value[8]) : null;
+          var rev = (rec && rec.result_revision) || op.value[7] || '';
+          if (!rev) return Object.assign({}, baseReply, { status: 'uncertain', reason: 'missing_result_revision' });
+          return Object.assign({}, baseReply, { status: 'applied', applied: true, result_revision: rev });
+        }
+        if (op.value[6] === 'applied') {
+          var settled = finish(ctx, op);
+          if (settled && settled.ok === true && settled.volume_receipt && settled.volume_receipt.result_revision) {
+            return Object.assign({}, baseReply, { status: 'applied', applied: true, result_revision: settled.volume_receipt.result_revision });
+          }
+          return Object.assign({}, baseReply, { status: 'uncertain', reason: 'operation_pending' });
+        }
+        if (op.value[6] === 'rejected') {
+          if (isFinite(nowMs) && nowMs > expMs && currentRev === baseVersion) {
+            recordFence(ctx, { claim_id: claimId, execution_id: executionId, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: baseVersion, payload_hash: payloadHash, estado: 'fenced', claim_expires_at: expIso, fenced_at: fetchedAt });
+            return Object.assign({}, baseReply, { status: 'not_applied', applied: false, fenced: true, fenced_claim_id: claimId, fenced_execution_id: executionId, fenced_at: fetchedAt });
+          }
+          return Object.assign({}, baseReply, { status: 'uncertain', reason: currentRev !== baseVersion ? 'revision_changed' : 'lease_not_expired' });
+        }
+        return Object.assign({}, baseReply, { status: 'uncertain', reason: 'operation_pending' });
+      }
+      if (currentRev !== baseVersion) return Object.assign({}, baseReply, { status: 'uncertain', reason: 'revision_changed' });
+      if (!isFinite(nowMs) || nowMs <= expMs) return Object.assign({}, baseReply, { status: 'not_applied', applied: false, fenced: false });
+      recordFence(ctx, { claim_id: claimId, execution_id: executionId, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: baseVersion, payload_hash: payloadHash, estado: 'fenced', claim_expires_at: expIso, fenced_at: fetchedAt });
+      return Object.assign({}, baseReply, { status: 'not_applied', applied: false, fenced: true, fenced_claim_id: claimId, fenced_execution_id: executionId, fenced_at: fetchedAt });
+    }); }
     function read(d) { return guarded(function () { return response(context(d, 'read')); }); }
     function install(d, manifest) { return guarded(function () {
       var ctx = context(d, 'install');
@@ -211,7 +347,7 @@ var PPPVolumes = (function () {
       // independently; it must not turn an existing three-body case into one.
       return host.installProgram(ctx, manifest);
     }); }
-    return { write: write, receipt: receipt, read: read, install: install };
+    return { write: write, receipt: receipt, reconcileClaim: reconcileClaim, read: read, install: install };
   }
   return { createService: createService, normalize: normalize, project: project, stable: stable, fields: fields, maxVolumes: MAX };
 }());

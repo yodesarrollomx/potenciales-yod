@@ -210,7 +210,7 @@
   }
   return inputs;
  }
- async function apply(store,p,{verifyAuthorization=null,now=Date.now}={}){
+ async function apply(store,p,{verifyAuthorization=null,now=Date.now,isClaimActive=null}={}){
   if(!p||typeof p!=='object'||!safeId(p.request_id)||!Array.isArray(p.cambios)||!p.cambios.length||p.cambios.length>12)throw Error('propuesta_invalida');
   const targetBoardId=proposalBoardCaseId(p);
   const logicalCaseId=proposalLogicalCaseId(p);
@@ -247,7 +247,7 @@
   // Pending-job retry path: validate identity/hash match, then delegate to centralized store.flush() guard.
   if(store.job?.request_id===p.request_id){
    if(store.job.caso_id!==store.id||store.job.board_case_id!==targetBoardId||store.job.case_id!==logicalCaseId||store.job.escenario_id!==p.scenario_id||store.job.revision_esperada!==baseVersion||store.job.base_version!==baseVersion||store.job.action!=='ppp_apply_adjustment'||store.job.receipt_id!==approval.receipt_id||store.job.payload_hash!==localHash||JSON.stringify(store.job.inputs)!==JSON.stringify(Object.fromEntries(p.cambios.map(c=>[c.campo,c.valor]))))throw Error('propuesta_invalida');
-   const flushed=await store.flush({verifyAuthorization:verifier,now,throwOnAuthError:true});
+   const flushed=await store.flush({verifyAuthorization:verifier,now,isClaimActive,throwOnAuthError:true});
    if(flushed){
     ledger.consumedReceipts.set(approval.receipt_id,{request_id:p.request_id,payload_hash:localHash,completed:true});
     ledger.completedRequests.set(p.request_id,{receipt_id:approval.receipt_id,payload_hash:localHash});
@@ -276,7 +276,7 @@
   store.job=newJob;
   let flushed;
   try{
-   flushed=await store.flush({verifyAuthorization:verifier,now,throwOnAuthError:true});
+   flushed=await store.flush({verifyAuthorization:verifier,now,isClaimActive,throwOnAuthError:true});
   }catch(err){
    // Never leave a never-sent rejected proposal dirty in store.job.
    if(store.job===newJob){store.job=null;store.error='';store.notify();}
@@ -288,14 +288,16 @@
   }
   return flushed;
  }
- const SAFE_APPLY_ERRORS=new Set(['conflicto_revision','recibos_pendientes','campo_invalido','propuesta_invalida','human_presence_proof_required','human_approval_unverified','human_receipt_reused','human_receipt_revoked','human_receipt_expired','human_receipt_mismatch','invalid_human_receipt','payload_hash_mismatch','board_changed','write_already_claimed','write_claim_expired','write_claim_fenced','voice_credential_cannot_approve','human_approver_not_authorized']);
- function mount(store,{win=window,labelFor=id=>id,verifyAuthorization=null,now=Date.now}={}){
+ const SAFE_APPLY_ERRORS=new Set(['conflicto_revision','recibos_pendientes','campo_invalido','propuesta_invalida','human_presence_proof_required','human_approval_unverified','human_receipt_reused','human_receipt_revoked','human_receipt_expired','human_receipt_mismatch','invalid_human_receipt','payload_hash_mismatch','board_changed','write_already_claimed','write_claim_expired','write_claim_fenced','write_claim_fence_checker_required','voice_credential_cannot_approve','human_approver_not_authorized']);
+ function mount(store,{win=window,labelFor=id=>id,verifyAuthorization=null,now=Date.now,isClaimActive=null}={}){
   if(win.parent===win||new URL(win.location.href).searchParams.get('agent')!=='1')return{publish(){},dispose(){}};
   const origin=win.location.origin;
   let reference;try{reference=new URL(win.document.referrer);}catch{return{publish(){},dispose(){}};}
   if(reference.origin!==origin||!/^\/yod-portal\/despacho3d\//.test(reference.pathname))return{publish(){},dispose(){}};
   const verifier=typeof verifyAuthorization==='function'?verifyAuthorization:(typeof win.YODBoardVerify==='function'?win.YODBoardVerify:null);
+  const claimChecker=typeof isClaimActive==='function'?isClaimActive:(typeof win.YODClaimFenceCheck==='function'?win.YODClaimFenceCheck:null);
   if(verifier&&typeof store.verifyAuthorization!=='function')store.verifyAuthorization=verifier;
+  if(claimChecker&&typeof store.isClaimActive!=='function')store.isClaimActive=claimChecker;
   if(typeof now==='function'&&store.now===Date.now)store.now=now;
   let nonce=null,disposed=false,busy=false;
   function send(payload){if(nonce&&!disposed)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,...payload},origin);}
@@ -311,7 +313,7 @@
    busy=true;
    try{
     const proposal=m.proposal&&typeof m.proposal==='object'&&m.human_approval&&!m.proposal.human_approval?{...m.proposal,human_approval:m.human_approval}:m.proposal;
-    const ok=await apply(store,proposal,{verifyAuthorization:verifier,now});
+    const ok=await apply(store,proposal,{verifyAuthorization:verifier,now,isClaimActive:claimChecker});
     publish();
     const saved=store.receipts?.find(r=>r.request_id===proposal.request_id);
     send({receipt:ok&&saved?{ok:true,...saved}:{request_id:proposal.request_id,ok,revision:store.model.revision,error:ok?null:'sin_confirmacion'}});

@@ -39,7 +39,33 @@
  }
  function equal(a,b,maxVolumes=16){try{return JSON.stringify(collection(a,maxVolumes))===JSON.stringify(collection(b,maxVolumes));}catch{return false;}}
  function equalDrivers(a,b,maxVolumes=16){try{return JSON.stringify(project(a,maxVolumes))===JSON.stringify(project(b,maxVolumes));}catch{return false;}}
- function assertWriteClaimActive(claim,{now=Date.now,isClaimActive=null}={}){
+ function getClaimFenceRegistry(){
+  if(!globalThis.YODWriteClaimFence||typeof globalThis.YODWriteClaimFence.isFenced!=='function'){
+   const fencedClaims=new Set(),fencedExecutions=new Set();
+   globalThis.YODWriteClaimFence={
+    fence(claimOrId,executionId=null){
+     if(claimOrId&&typeof claimOrId==='object'){
+      if(typeof claimOrId.claim_id==='string'&&claimOrId.claim_id.trim())fencedClaims.add(claimOrId.claim_id.trim());
+      if(typeof claimOrId.execution_id==='string'&&claimOrId.execution_id.trim())fencedExecutions.add(claimOrId.execution_id.trim());
+     }else if(typeof claimOrId==='string'&&claimOrId.trim()){
+      fencedClaims.add(claimOrId.trim());
+     }
+     if(typeof executionId==='string'&&executionId.trim())fencedExecutions.add(executionId.trim());
+    },
+    isFenced(claim){
+     if(!claim||typeof claim!=='object')return true;
+     return (typeof claim.claim_id==='string'&&fencedClaims.has(claim.claim_id.trim()))
+      ||(typeof claim.execution_id==='string'&&fencedExecutions.has(claim.execution_id.trim()));
+    },
+    clear(){fencedClaims.clear();fencedExecutions.clear();}
+   };
+  }
+  return globalThis.YODWriteClaimFence;
+ }
+ function fenceWriteClaim(claimOrId,executionId=null){getClaimFenceRegistry().fence(claimOrId,executionId);}
+ function isWriteClaimFenced(claim){return getClaimFenceRegistry().isFenced(claim);}
+ function clearWriteClaimFence(){getClaimFenceRegistry().clear();}
+ function assertWriteClaimActive(claim,{now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
   if(!object(claim))throw Error('human_approval_unverified');
   if(claim.claim_state!=='reserved')throw Error('human_approval_unverified');
   if(typeof claim.claim_id!=='string'||!claim.claim_id.trim())throw Error('human_approval_unverified');
@@ -49,25 +75,31 @@
   if(typeof claim.claim_expires_at!=='string'||!Number.isFinite(Date.parse(claim.claim_expires_at)))throw Error('human_approval_unverified');
   const expMs=Date.parse(claim.claim_expires_at),nowMs=typeof now==='function'?now():Date.now();
   if(!Number.isFinite(nowMs)||nowMs>=expMs)throw Error('write_claim_expired');
-  if(typeof isClaimActive==='function'&&isClaimActive(claim)!==true)throw Error('write_claim_fenced');
+  if(getClaimFenceRegistry().isFenced(claim))throw Error('write_claim_fenced');
+  const checker=typeof isClaimActive==='function'?isClaimActive:(typeof globalThis.window?.YODClaimFenceCheck==='function'?globalThis.window.YODClaimFenceCheck:null);
+  if(requireFenceChecker!==false&&typeof checker!=='function')throw Error('write_claim_fence_checker_required');
+  if(typeof checker==='function'&&checker(claim)!==true){
+   getClaimFenceRegistry().fence(claim);
+   throw Error('write_claim_fenced');
+  }
   return true;
  }
- function createAuthorizedNativeVolumeWriter(applyFn,{now=Date.now,isClaimActive=null}={}){
+ function createAuthorizedNativeVolumeWriter(applyFn,{now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
   if(typeof applyFn!=='function')throw Error('invalid_writer');
   return async req=>{
    if(!req?.reconcile&&(req?.write_claim||/^board-/.test(String(req?.request_id||'')))){
     const claim=req.write_claim;
-    assertWriteClaimActive(claim,{now,isClaimActive});
+    assertWriteClaimActive(claim,{now,isClaimActive,requireFenceChecker});
     if(claim.request_id!==req.request_id||claim.proposal_id!==req.request_id||(req.claim_id!==undefined&&claim.claim_id!==req.claim_id)||(req.execution_id!==undefined&&claim.execution_id!==req.execution_id)||(req.payload_hash!==undefined&&claim.payload_hash!==req.payload_hash))throw Error('human_approval_unverified');
    }
    return applyFn(req);
   };
  }
- function request(context,volumes,requestId,{readOnly=false,writeClaim=null,now=Date.now,isClaimActive=null}={}){
+ function request(context,volumes,requestId,{readOnly=false,writeClaim=null,now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
   const cap=capability(context?.native_capability);
   if(context?.verified!==true||context.ready!==true||context.model_type!=='vertical'||!identifier(context.case_id)||!identifier(context.scenario_id)||!revision(context.revision)||!identifier(requestId)||!cap?.read||!readOnly&&!cap.write)throw Error('native_volumes_unavailable');
   if(!readOnly&&writeClaim){
-   assertWriteClaimActive(writeClaim,{now,isClaimActive});
+   assertWriteClaimActive(writeClaim,{now,isClaimActive,requireFenceChecker});
    if(writeClaim.request_id!==requestId||writeClaim.proposal_id!==requestId)throw Error('human_approval_unverified');
   }
   let full=null;try{full=collection(volumes,cap.max_volumes);}catch{collection(volumes,cap.max_volumes,true);}
@@ -95,5 +127,5 @@
   if(expected!==proof.payload_hash)throw Error('unconfirmed_volume_rejection');
   return {ok:false,status:'rejected',error:'operation_rejected',request_id:payload.request_id,case_id:payload.caso_id,board_case_id:payload.caso_id,scenario_id:payload.escenario_id,base_revision:payload.revision_esperada,prewrite_rejection:JSON.parse(JSON.stringify(proof))};
  }
- return {fields,drivers:drivers.map(f=>f.id),derived:derived.map(f=>f.id),rejectionErrors,stable,capability,collection,project,equal,equalDrivers,assertWriteClaimActive,createAuthorizedNativeVolumeWriter,request,receipt,rejection};
+ return {fields,drivers:drivers.map(f=>f.id),derived:derived.map(f=>f.id),rejectionErrors,stable,capability,collection,project,equal,equalDrivers,assertWriteClaimActive,createAuthorizedNativeVolumeWriter,fenceWriteClaim,isWriteClaimFenced,clearWriteClaimFence,request,receipt,rejection};
 });

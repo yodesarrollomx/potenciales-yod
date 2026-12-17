@@ -93,7 +93,33 @@
       seen.add(r.request_id);return {request_id:r.request_id,case_id:r.case_id,scenario_id:r.scenario_id,revision:r.revision,acknowledged_at:r.acknowledged_at};
     });
   }
-  function assertWriteClaimActive(claim,{now=Date.now,isClaimActive=null}={}){
+  function getClaimFenceRegistry(){
+    if(!globalThis.YODWriteClaimFence||typeof globalThis.YODWriteClaimFence.isFenced!=='function'){
+      const fencedClaims=new Set(),fencedExecutions=new Set();
+      globalThis.YODWriteClaimFence={
+        fence(claimOrId,executionId=null){
+          if(claimOrId&&typeof claimOrId==='object'){
+            if(typeof claimOrId.claim_id==='string'&&claimOrId.claim_id.trim())fencedClaims.add(claimOrId.claim_id.trim());
+            if(typeof claimOrId.execution_id==='string'&&claimOrId.execution_id.trim())fencedExecutions.add(claimOrId.execution_id.trim());
+          }else if(typeof claimOrId==='string'&&claimOrId.trim()){
+            fencedClaims.add(claimOrId.trim());
+          }
+          if(typeof executionId==='string'&&executionId.trim())fencedExecutions.add(executionId.trim());
+        },
+        isFenced(claim){
+          if(!claim||typeof claim!=='object')return true;
+          return (typeof claim.claim_id==='string'&&fencedClaims.has(claim.claim_id.trim()))
+            ||(typeof claim.execution_id==='string'&&fencedExecutions.has(claim.execution_id.trim()));
+        },
+        clear(){fencedClaims.clear();fencedExecutions.clear();}
+      };
+    }
+    return globalThis.YODWriteClaimFence;
+  }
+  function fenceWriteClaim(claimOrId,executionId=null){getClaimFenceRegistry().fence(claimOrId,executionId);}
+  function isWriteClaimFenced(claim){return getClaimFenceRegistry().isFenced(claim);}
+  function clearWriteClaimFence(){getClaimFenceRegistry().clear();}
+  function assertWriteClaimActive(claim,{now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
     if(!plainObj(claim))throw Error('human_approval_unverified');
     if(claim.claim_state!=='reserved')throw Error('human_approval_unverified');
     if(typeof claim.claim_id!=='string'||!claim.claim_id.trim())throw Error('human_approval_unverified');
@@ -103,15 +129,21 @@
     if(!isoStr(claim.claim_expires_at))throw Error('human_approval_unverified');
     const expMs=Date.parse(claim.claim_expires_at),nowMs=typeof now==='function'?now():Date.now();
     if(!Number.isFinite(expMs)||!Number.isFinite(nowMs)||nowMs>=expMs)throw Error('write_claim_expired');
-    if(typeof isClaimActive==='function'&&isClaimActive(claim)!==true)throw Error('write_claim_fenced');
+    if(getClaimFenceRegistry().isFenced(claim))throw Error('write_claim_fenced');
+    const checker=typeof isClaimActive==='function'?isClaimActive:(typeof globalThis.window?.YODClaimFenceCheck==='function'?globalThis.window.YODClaimFenceCheck:null);
+    if(requireFenceChecker!==false&&typeof checker!=='function')throw Error('write_claim_fence_checker_required');
+    if(typeof checker==='function'&&checker(claim)!==true){
+      getClaimFenceRegistry().fence(claim);
+      throw Error('write_claim_fenced');
+    }
     return true;
   }
-  function createAuthorizedPatrimonialWriter(postFn,{now=Date.now,isClaimActive=null}={}){
+  function createAuthorizedPatrimonialWriter(postFn,{now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
     if(typeof postFn!=='function')throw Error('invalid_writer');
     return async payload=>{
       if(payload&&typeof payload==='object'&&(agentRequest(payload.request_id)||own(payload,'write_claim')||own(payload,'claim_id'))){
         const claim=payload.write_claim||payload;
-        assertWriteClaimActive(claim,{now,isClaimActive});
+        assertWriteClaimActive(claim,{now,isClaimActive,requireFenceChecker});
         if(claim.request_id!==payload.request_id||claim.proposal_id!==payload.request_id||claim.payload_hash!==payload.payload_hash||claim.claim_id!==payload.claim_id||claim.execution_id!==payload.execution_id)throw Error('human_approval_unverified');
       }
       return postFn(payload);
@@ -194,20 +226,21 @@
             this.busy=false;return failAuth(auth?.error==='board_changed'?'conflicto_revision':(auth?.error||'human_approval_unverified'));
           }
           const claimExpiresMs=Date.parse(auth.claim_expires_at);
-          const checkClaimActive=typeof opts.isClaimActive==='function'?opts.isClaimActive:this.isClaimActive;
+          const checkClaimActive=typeof opts.isClaimActive==='function'?opts.isClaimActive:(typeof this.isClaimActive==='function'?this.isClaimActive:(typeof globalThis.window?.YODClaimFenceCheck==='function'?globalThis.window.YODClaimFenceCheck:null));
+          const requireFence=opts.requireFenceChecker!==false;
           const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:jobRef.request_id,proposal_id:jobRef.request_id,receipt_id:validated.receipt_id,case_id:validated.case_id,board_case_id:validated.board_case_id,scenario_id:jobRef.escenario_id,action:'ppp_apply_adjustment',base_version:validated.base_version,payload_hash:validated.payload_hash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at};
-          // Immediate pre-write TOCTOU & H-02 strict boundary check (now < claim_expires_at) AFTER await verifier(...) before calling this.post().
+          // Immediate pre-write TOCTOU, H-02 boundary, and H-01B mandatory fencing check AFTER await verifier(...) before calling this.post().
           const preWriteNow=nowFn();
           if(!Number.isFinite(claimExpiresMs)||preWriteNow>=claimExpiresMs){this.busy=false;return failAuth('write_claim_expired');}
           if(preWriteNow>=Date.parse(validated.human_approval.expires_at)){this.busy=false;return failAuth('human_receipt_expired');}
-          if(typeof checkClaimActive==='function'&&checkClaimActive(writeClaim)!==true){this.busy=false;return failAuth('write_claim_fenced');}
+          try{assertWriteClaimActive(writeClaim,{now:nowFn,isClaimActive:checkClaimActive,requireFenceChecker:requireFence});}catch(err){this.busy=false;return failAuth(err?.message||'write_claim_fenced');}
           if(!this.verified||!this.model||this.job!==jobRef||this.id!==validated.board_case_id||this.model.activo!==jobRef.escenario_id||this.model.revision!==validated.base_version){this.busy=false;return failAuth('conflicto_revision');}
           const postConsumed=this._consumedAgentReceipts.get(validated.receipt_id);
           if(postConsumed&&(postConsumed.request_id!==jobRef.request_id||postConsumed.payload_hash!==validated.payload_hash||postConsumed.completed)){this.busy=false;return failAuth('human_receipt_reused');}
           this._consumedAgentReceipts.set(validated.receipt_id,{request_id:jobRef.request_id,payload_hash:validated.payload_hash,completed:false});
           const wireJob={tipo:jobRef.tipo,caso_id:jobRef.caso_id,escenario_id:jobRef.escenario_id,revision_esperada:jobRef.revision_esperada,inputs:clone(jobRef.inputs),request_id:jobRef.request_id,proposal_id:jobRef.request_id,receipt_id:validated.receipt_id,payload_hash:validated.payload_hash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,write_claim:clone(writeClaim)};
-          // Definitive pre-persistence boundary re-check immediately before invoking post().
-          try{assertWriteClaimActive(wireJob.write_claim,{now:nowFn,isClaimActive:checkClaimActive});}catch(err){this.busy=false;return failAuth(err?.message||'write_claim_expired');}
+          // Definitive pre-persistence boundary & fencing re-check immediately before invoking post().
+          try{assertWriteClaimActive(wireJob.write_claim,{now:nowFn,isClaimActive:checkClaimActive,requireFenceChecker:requireFence});}catch(err){this.busy=false;return failAuth(err?.message||'write_claim_expired');}
           const r=await this.post(wireJob);if(gen!==this.generation)return false;if(!r.ok)throw Error(r.error||'no_confirmado');const m=validate(r,this.id);if(m.activo!==jobRef.escenario_id)throw Error('version_invalida');
           this._consumedAgentReceipts.set(validated.receipt_id,{request_id:jobRef.request_id,payload_hash:validated.payload_hash,completed:true});
           this.receipts.push({request_id:jobRef.request_id,case_id:this.id,scenario_id:jobRef.escenario_id,revision:m.revision,acknowledged_at:new Date().toISOString()});
@@ -215,7 +248,7 @@
           return true;
         }catch(e){
           if(throwOnAuthError&&!this.busy)throw e;
-          const isClaimErr=e?.message==='write_claim_expired'||e?.message==='write_claim_fenced'||e?.message==='human_approval_unverified';
+          const isClaimErr=e?.message==='write_claim_expired'||e?.message==='write_claim_fenced'||e?.message==='write_claim_fence_checker_required'||e?.message==='human_approval_unverified';
           if(isClaimErr){if(gen===this.generation){this.busy=false;return failAuth(e.message);}return false;}
           if(gen===this.generation){this.error=e.message==='conflicto_revision'?'conflicto_revision':'sin_confirmacion';}
           return false;
@@ -252,7 +285,7 @@
   function cached(id,storage=globalThis.localStorage){try{const old=JSON.parse(storage.getItem(CACHE)||'null');id=id||storage.getItem(CACHE+':last')||old?.metadata?.caso_id;if(!id)return null;const value=JSON.parse(storage.getItem(CACHE+':'+id)||'null');if(value?.model?.caso_id===id)return value;if(old?.model?.caso_id===id){saveCache(old,storage);return old;}return null;}catch{return null;}}
   function removeCache(id,storage=globalThis.localStorage){try{storage.removeItem(CACHE+':'+id);const old=JSON.parse(storage.getItem(CACHE)||'null');if(old?.model?.caso_id===id)storage.removeItem(CACHE);if(storage.getItem(CACHE+':last')===id)storage.removeItem(CACHE+':last');}catch{}}
   function bar(label,value,total){const known=Number.isFinite(value)&&Number.isFinite(total)&&total>0;const ratio=known?value/total:null;return `<div class="pn-bar"><span>${escape(label)}: ${known?number(ratio,true):'—'}</span><div class="pn-track"><i style="width:${known?Math.min(100,Math.max(0,ratio*100)):0}%"></i></div></div>`;}
-  function mount({model,metadata,get,post,labelFor=id=>id,onNew,onCases,cache=null,verifyAuthorization=null,now=Date.now}){
+  function mount({model,metadata,get,post,labelFor=id=>id,onNew,onCases,cache=null,verifyAuthorization=null,now=Date.now,isClaimActive=null}){
     const root=document.createElement('main');root.id='patrimonialNative';root.className='container';document.querySelector('main.container').before(root);
     const legacy=[...document.querySelectorAll('main.container, .sticky-header')].filter(e=>e!==root);legacy.forEach(e=>e.hidden=true);document.body.classList.add('patrimonial-native');
     const presentation=new URL(globalThis.location.href).searchParams;
@@ -260,8 +293,8 @@
     let timer=null,destroyed=false,agentBridge=null;const meta=clone(metadata);
     const metaKeys=['nombre_caso','palabra','notas_caso'];let metadataDraft=Object.fromEntries(metaKeys.map(k=>[k,String(cache?.metadataDraft?.[k]??meta[k]??'')]));
     const persist=()=>{store.receiptsPersisted=saveCache({metadata:meta,metadataDraft,...store.snapshot()});return store.receiptsPersisted;};
-    const store=new Store({id:meta.caso_id,get,post,verifyAuthorization,now,changed:()=>{paint();agentBridge?.publish();}});
-    agentBridge=globalThis.PPPAgentBridge?.mount(store,{labelFor,verifyAuthorization,now});
+    const store=new Store({id:meta.caso_id,get,post,verifyAuthorization,now,isClaimActive,changed:()=>{paint();agentBridge?.publish();}});
+    agentBridge=globalThis.PPPAgentBridge?.mount(store,{labelFor,verifyAuthorization,now,isClaimActive});
     function paint(){
       if(destroyed||!store.model)return;
       persist();
@@ -296,5 +329,5 @@
     if(cache){store.restore(cache);if(model)store.acceptRead(model);}else store.load(model);
     return {store,destroy(){persist();destroyed=true;agentBridge?.dispose();clearTimeout(timer);store.destroy();root.remove();legacy.forEach(e=>e.hidden=false);document.body.classList.remove('patrimonial-native');},clearCache(){removeCache(store.id);}};
   }
-  return {Store,validate,validateReceipts,assertWriteClaimActive,createAuthorizedPatrimonialWriter,MAX_AGENT_RECEIPTS,mount,cached,saveCache,removeCache};
+  return {Store,validate,validateReceipts,assertWriteClaimActive,createAuthorizedPatrimonialWriter,fenceWriteClaim,isWriteClaimFenced,clearWriteClaimFence,MAX_AGENT_RECEIPTS,mount,cached,saveCache,removeCache};
 });

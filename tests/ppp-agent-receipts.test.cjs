@@ -16,7 +16,7 @@ const verifyOk=async req=>({ok:true,authorized:true,write_claimed:true,claim_sta
 const proposal=(overrides={})=>authorizeProposal({request_id:'board-receipt-synthetic',case_id:ID,scenario_id:fixture.activo,revision:fixture.revision,cambios:[{campo:'inTerrenoM2',antes:500,valor:644}],...overrides});
 function setup(){
  let model=copy(fixture),writes=0,cache;model.escenarios.find(e=>e.id===model.activo).inputs.inTerrenoM2=500;
- const store=new Store({id:ID,get:async()=>copy(model),post:async p=>{writes++;model=copy(model);model.revision='receipt-r2';Object.assign(model.escenarios.find(e=>e.id===model.activo).inputs,p.inputs);return copy(model);},changed:s=>{cache=copy(s.snapshot());}});
+ const store=new Store({id:ID,isClaimActive:()=>true,get:async()=>copy(model),post:async p=>{writes++;model=copy(model);model.revision='receipt-r2';Object.assign(model.escenarios.find(e=>e.id===model.activo).inputs,p.inputs);return copy(model);},changed:s=>{cache=copy(s.snapshot());}});
  store.load(model);return{store,get model(){return model;},get writes(){return writes;},get cache(){return cache;}};
 }
 const receipt=(i=0)=>({request_id:'board-pending-'+i,case_id:ID,scenario_id:fixture.activo,revision:'prior-'+i,acknowledged_at:'2026-10-07T06:00:00.000Z'});
@@ -51,7 +51,7 @@ test('historical ACKs remain exact reconciliation candidates after later scenari
 });
 test('eight validated old ACKs drain by exact ack after a newer read, without replaying a write',async()=>{
  let model=copy(fixture),cache,writes=0;
- const store=new Store({id:ID,get:async()=>copy(model),post:async p=>{writes++;Object.assign(model.escenarios.find(e=>e.id===model.activo).inputs,p.inputs);model.revision='historical-r'+writes;return copy(model);},changed:s=>{cache=copy(s.snapshot());}});
+ const store=new Store({id:ID,isClaimActive:()=>true,get:async()=>copy(model),post:async p=>{writes++;Object.assign(model.escenarios.find(e=>e.id===model.activo).inputs,p.inputs);model.revision='historical-r'+writes;return copy(model);},changed:s=>{cache=copy(s.snapshot());}});
  store.load(model);
  for(let i=0;i<MAX_AGENT_RECEIPTS;i++)assert.equal(await bridge.apply(store,proposal({request_id:'board-historical-'+i,revision:model.revision}),{verifyAuthorization:verifyOk}),true);
  assert.equal(writes,8);assert.equal(store.receipts.length,8);model.revision='later-book-revision';
