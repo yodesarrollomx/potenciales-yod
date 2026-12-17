@@ -1,0 +1,340 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {createHash, randomUUID} = require('node:crypto');
+const {Store} = require('../ppp-patrimonial-native.js');
+const agentBridge = require('../ppp-agent-bridge.js');
+const versionBridge = require('../ppp-version-bridge.js');
+const nativeVolumes = require('../ppp-volumes-native.js');
+
+function patrimonialModel(revision = 'rev-1', renta = 15000) {
+  return {
+    ok: true,
+    modelo_tipo: 'patrimonial',
+    modelo_revision: 'patrimonial-sheet-v1',
+    caso_id: 'ptm-gaston-01',
+    revision,
+    activo: 'esc-base',
+    campos: [
+      {id: 'inRenta', min: 0, max: 100000, editable: true, nullable: true, kind: 'number'},
+      {id: 'inArea', min: 0, max: 10000, editable: false, nullable: false, kind: 'number'}
+    ],
+    escenarios: [{id: 'esc-base', nombre: 'Base', activo: true, esBase: true, inputs: {inRenta: renta, inArea: 500}}],
+    estados: {'esc-base': {p: {horizonte: 5}, modeloValido: false, geometriaEstado: 'PENDIENTE', rows: [], unidades: []}}
+  };
+}
+
+function makePatrimonialStore(initialRev = 'rev-1') {
+  let current = patrimonialModel(initialRev, 15000);
+  const writes = [];
+  const store = new Store({
+    id: 'ptm-gaston-01',
+    get: async () => structuredClone(current),
+    post: async payload => {
+      writes.push(structuredClone(payload));
+      current = patrimonialModel('rev-after-' + writes.length, payload.inputs.inRenta);
+      return structuredClone(current);
+    }
+  });
+  store.load(structuredClone(current));
+  return {store, writes, setModel: m => { current = m; store.load(structuredClone(m)); }};
+}
+
+function signPatrimonialProposal(overrides = {}, now = Date.now()) {
+  const base = {
+    request_id: 'board-' + 'a'.repeat(48),
+    agent_case_id: 'gaston-madrid',
+    case_id: 'ptm-gaston-01',
+    board_case_id: 'ptm-gaston-01',
+    scenario_id: 'esc-base',
+    revision: 'rev-1',
+    base_version: 'rev-1',
+    motivo: 'Ajuste verificado por Dirección',
+    cambios: [{campo: 'inRenta', antes: 15000, valor: 19200}],
+    user_confirmed: true,
+    ...overrides
+  };
+  const payload_hash = createHash('sha256').update(agentBridge.canonicalJson(agentBridge.proposalCanonicalPayload(base)), 'utf8').digest('hex');
+  base.payload_hash = payload_hash;
+  base.human_approval = {
+    version: 2,
+    receipt_id: 'hclick-' + randomUUID(),
+    case_id: base.agent_case_id || base.case_id,
+    board_case_id: base.board_case_id,
+    scenario_id: base.scenario_id,
+    proposal_id: base.request_id,
+    action: 'ppp_apply_adjustment',
+    base_version: base.base_version || base.revision,
+    payload_hash,
+    channel: 'webauthn_l2',
+    credential_id: 'cred-dir-es256-01',
+    challenge_id: 'hchal-' + randomUUID(),
+    sign_count: 1,
+    issued_at: new Date(now - 1000).toISOString(),
+    expires_at: new Date(now + 119000).toISOString(),
+    consumed_at: new Date(now - 500).toISOString(),
+    nonce: 'a'.repeat(32),
+    signature: 'b'.repeat(64)
+  };
+  return base;
+}
+
+test('R2-02 Patrimonial (ppp-agent-bridge): rechaza sin human_approval, canal falso, falta de verificador o rechazo del servidor', async () => {
+  const {store, writes} = makePatrimonialStore();
+  const validProp = signPatrimonialProposal();
+  const verifyOk = async req => ({ok: true, authorized: true, ...req});
+
+  // 1. Missing human_approval -> REJECTED, 0 writes.
+  const noApproval = {...validProp};
+  delete noApproval.human_approval;
+  await assert.rejects(() => agentBridge.apply(store, noApproval, {verifyAuthorization: verifyOk}), /human_presence_proof_required/);
+  assert.equal(writes.length, 0);
+
+  // 2. Legacy fake channel='human_ui_click' -> REJECTED, 0 writes.
+  const fakeChannel = structuredClone(validProp);
+  fakeChannel.human_approval.version = 1;
+  fakeChannel.human_approval.channel = 'human_ui_click';
+  await assert.rejects(() => agentBridge.apply(store, fakeChannel, {verifyAuthorization: verifyOk}), /human_presence_proof_required/);
+  assert.equal(writes.length, 0);
+
+  // 3. Missing verifyAuthorization callback -> FAIL-CLOSED (human_approval_unverified), 0 writes!
+  await assert.rejects(() => agentBridge.apply(store, validProp), /human_approval_unverified/);
+  assert.equal(writes.length, 0);
+
+  // 4. Server rejects authorization ({ok:false, authorized:false, error:'human_receipt_revoked'}) -> REJECTED, 0 writes!
+  await assert.rejects(
+    () => agentBridge.apply(store, validProp, {verifyAuthorization: async () => ({ok: false, authorized: false, error: 'human_receipt_revoked'})}),
+    /human_receipt_revoked/
+  );
+  assert.equal(writes.length, 0);
+
+  // 5. Server returns mismatched board_case_id or payload_hash -> REJECTED, 0 writes!
+  await assert.rejects(
+    () => agentBridge.apply(store, validProp, {verifyAuthorization: async req => ({ok: true, authorized: true, ...req, board_case_id: 'ptm-other'})}),
+    /human_approval_unverified/
+  );
+  assert.equal(writes.length, 0);
+});
+
+test('R2-02 Patrimonial (observación Astra #1 + S10): reintento de trabajo pendiente EXIGE verificación de servidor y rechaza cambio de versión financiera', async () => {
+  const {store, writes, setModel} = makePatrimonialStore();
+  const prop = signPatrimonialProposal();
+  let allowServer = true;
+  let verifyCalls = 0;
+  const verifyAuthorization = async req => {
+    verifyCalls++;
+    if (!allowServer) return {ok: false, authorized: false, error: 'human_receipt_revoked'};
+    return {ok: true, authorized: true, ...req};
+  };
+
+  // Force first store.post to fail transiently so store.job remains pending!
+  const realPost = store.post;
+  let failOnce = true;
+  store.post = async payload => {
+    if (failOnce) { failOnce = false; throw Error('transient_network'); }
+    return realPost(payload);
+  };
+  assert.equal(await agentBridge.apply(store, prop, {verifyAuthorization}), false);
+  assert.equal(store.job.request_id, prop.request_id);
+  assert.equal(verifyCalls, 1);
+  assert.equal(writes.length, 0);
+
+  // Retry of pending store.job WITHOUT verifyAuthorization -> FAIL-CLOSED (0 flush calls)!
+  await assert.rejects(() => agentBridge.apply(store, prop), /human_approval_unverified/);
+  assert.equal(writes.length, 0);
+
+  // Retry of pending store.job when server revokes receipt -> REJECTED (0 flush calls)!
+  allowServer = false;
+  await assert.rejects(() => agentBridge.apply(store, prop, {verifyAuthorization}), /human_receipt_revoked/);
+  assert.equal(verifyCalls, 2);
+  assert.equal(writes.length, 0);
+
+  // Retry of pending store.job when financial version drifted (S10) -> conflicto_revision (0 flush calls)!
+  allowServer = true;
+  const savedJob = store.job;
+  setModel(patrimonialModel('rev-2-drifted', 15000));
+  store.job = savedJob;
+  await assert.rejects(() => agentBridge.apply(store, prop, {verifyAuthorization}), /conflicto_revision/);
+  assert.equal(writes.length, 0);
+
+  // Restore rev-1 and verify retry succeeds ONCE, then single-use blocks second write with same receipt!
+  setModel(patrimonialModel('rev-1', 15000));
+  store.job = savedJob;
+  assert.equal(await agentBridge.apply(store, prop, {verifyAuthorization}), true);
+  assert.equal(writes.length, 1);
+  assert.equal(store.model.revision, 'rev-after-1');
+
+  // Replay with SAME receipt_id (even on new proposal or same proposal) -> REJECTED (human_receipt_reused), 0 extra writes!
+  setModel(patrimonialModel('rev-1', 15000));
+  await assert.rejects(() => agentBridge.apply(store, prop, {verifyAuthorization}), /human_receipt_reused/);
+  const otherProp = signPatrimonialProposal({request_id: 'board-' + 'd'.repeat(48)});
+  otherProp.human_approval.receipt_id = prop.human_approval.receipt_id;
+  await assert.rejects(() => agentBridge.apply(store, otherProp, {verifyAuthorization}), /human_receipt_reused/);
+  assert.equal(writes.length, 1);
+});
+
+test('R2-02 Patrimonial S10 TOCTOU durante verifyAuthorization: cambio de revisión en medio de la verificación bloquea escritura', async () => {
+  const {store, writes, setModel} = makePatrimonialStore();
+  const prop = signPatrimonialProposal();
+  await assert.rejects(
+    () => agentBridge.apply(store, prop, {
+      verifyAuthorization: async req => {
+        // Financial version changes while waiting for server verification!
+        setModel(patrimonialModel('rev-2-midflight', 15000));
+        return {ok: true, authorized: true, ...req};
+      }
+    }),
+    /conflicto_revision/
+  );
+  assert.equal(writes.length, 0);
+});
+
+test('R2-02 Volúmenes nativos (ppp-version-bridge, observaciones Astra #2 y #3): separación estricta conciliación vs escritura, verificación servidor, S10 e idempotencia', async () => {
+  const list = [{id: 'esc-def', nombre: 'Defendido', inputs: {inArea: 800}}];
+  const cap = {schema: 2, read: true, write: true, max_volumes: 16, fields: nativeVolumes.fields, allocation_modes: ['preserve', 'built_area'], shared_resources: []};
+  const original = {schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{id: 'body-a', values: Object.fromEntries(nativeVolumes.fields.map(f => [f.id, f.id === 'name' ? 'Torre A' : null]))}]};
+
+  function makeNativeEnv({verifyAuthorization = null, onApply = null} = {}) {
+    let listener;
+    const sent = [], writes = [], view = {caseId: 'ptm-ruisenor', scenarios: structuredClone(list), active: 'esc-def'};
+    const canonical = {'esc-def': structuredClone(original)};
+    let waiter = null;
+    const parent = {postMessage: m => { sent.push(m); if (m.receipt && waiter) { const w = waiter; waiter = null; w(m.receipt); } }};
+    const win = {
+      parent,
+      location: {href: 'https://yod.test/potenciales-yod/mixto.html?agent=1', origin: 'https://yod.test'},
+      document: {referrer: 'https://yod.test/yod-portal/despacho3d/index.html'},
+      addEventListener: (_n, f) => { listener = f; },
+      removeEventListener() {}
+    };
+    let bridge;
+    const remember = (revision = 'rev-v1') => bridge.remember({
+      caseId: 'ptm-ruisenor', revision, scenarios: list, active: 'esc-def',
+      native: true, volumesByScenario: canonical, volumeCapability: cap
+    });
+    bridge = versionBridge.create({
+      modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
+      verifyAuthorization,
+      applyVolumes: async req => {
+        writes.push(structuredClone(req));
+        if (onApply) return onApply({req, remember, canonical});
+        const full = {...req.volumes, volumes: req.volumes.volumes.map(row => ({id: row.id, values: {...original.volumes[0].values, ...row.values, units: 14}}))};
+        canonical['esc-def'] = full;
+        remember('rev-v2');
+        return {ok: true, request_id: req.request_id, case_id: 'ptm-ruisenor', scenario_id: 'esc-def', base_revision: 'rev-v1', revision: 'rev-v2', native_collection: full, calculated: true};
+      }
+    });
+    remember();
+    const send = data => listener({source: parent, origin: win.location.origin, data: {version: 1, case_id: 'ptm-ruisenor', board_case_id: 'ptm-ruisenor', nonce: 'n-1', ...data}});
+    send({type: 'yod:ppp:hello', agent_case_id: 'torre-ruisenor', scenario_id: 'esc-def'});
+    const buildProp = (overrides = {}) => {
+      const now = Date.now();
+      const base = {
+        kind: 'native_volumes',
+        request_id: 'board-volumes-' + 'c'.repeat(48),
+        case_id: 'torre-ruisenor',
+        board_case_id: 'ptm-ruisenor',
+        scenario_id: 'esc-def',
+        revision: 'rev-v1',
+        base_revision: 'rev-v1',
+        base_version: 'rev-v1',
+        motivo: 'Subir niveles Torre A',
+        before_volumes: structuredClone(original),
+        volumes: (() => { const v = nativeVolumes.project(original); v.volumes[0].values.residential_levels = 7; return v; })(),
+        user_confirmed: true,
+        apply_requested_at: new Date(now - 1000).toISOString(),
+        apply_expires_at: new Date(now + 119000).toISOString(),
+        ...overrides
+      };
+      const payload_hash = createHash('sha256').update(versionBridge.canonicalJson(versionBridge.nativeProposalCanonicalPayload(base)), 'utf8').digest('hex');
+      base.payload_hash = payload_hash;
+      base.human_approval = {
+        version: 2, receipt_id: 'hclick-' + randomUUID(), case_id: base.case_id, board_case_id: base.board_case_id,
+        scenario_id: base.scenario_id, proposal_id: base.request_id, action: 'ppp_apply_native_volumes',
+        base_version: base.revision, payload_hash, channel: 'webauthn_l2',
+        credential_id: 'cred-dir-es256-01', challenge_id: 'hchal-' + randomUUID(), sign_count: 1,
+        issued_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 119000).toISOString(),
+        consumed_at: new Date(now - 500).toISOString(), nonce: 'a'.repeat(32), signature: 'b'.repeat(64)
+      };
+      return base;
+    };
+    const dispatch = data => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { waiter = null; reject(new Error('receipt_timeout')); }, 2000);
+      waiter = r => { clearTimeout(timer); resolve(r); };
+      send(data);
+    });
+    return {bridge, sent, writes, remember, send, buildProp, dispatch};
+  }
+
+  // 1. Missing verifyAuthorization -> FAIL-CLOSED (human_approval_unverified), 0 writes!
+  const noVer = makeNativeEnv({verifyAuthorization: null});
+  const rNoVer = await noVer.dispatch({type: 'yod:ppp:apply', proposal: noVer.buildProp()});
+  assert.equal(noVer.writes.length, 0);
+  assert.equal(rNoVer.error, 'human_approval_unverified');
+
+  // 2. Server denies verification -> REJECTED, 0 writes!
+  const denied = makeNativeEnv({verifyAuthorization: async () => ({ok: false, authorized: false, error: 'human_receipt_revoked'})});
+  const rDenied = await denied.dispatch({type: 'yod:ppp:apply', proposal: denied.buildProp()});
+  assert.equal(denied.writes.length, 0);
+  assert.equal(rDenied.error, 'human_receipt_revoked');
+
+  // 3. Attempting to smuggle reconcile_only:true into yod:ppp:apply -> REJECTED (propuesta_invalida), 0 writes!
+  const smuggle = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, ...req})});
+  const rSmuggle = await smuggle.dispatch({type: 'yod:ppp:apply', proposal: smuggle.buildProp({reconcile_only: true})});
+  assert.equal(smuggle.writes.length, 0);
+  assert.equal(rSmuggle.error, 'propuesta_invalida');
+
+  // 4. Dedicated read-only receipt reconciliation (yod:ppp:volumes-receipt) NEVER sets write_allowed:true!
+  const rec = makeNativeEnv({verifyAuthorization: null});
+  await rec.dispatch({type: 'yod:ppp:volumes-receipt', proposal: rec.buildProp({user_confirmed: false, reconcile_only: true})});
+  assert.equal(rec.writes.length, 1);
+  assert.equal(rec.writes[0].reconcile, true);
+  assert.equal(rec.writes[0].write_allowed, false);
+
+  // 5. Financial version changes mid-verify (S10 TOCTOU) -> REJECTED (conflicto_revision), 0 writes!
+  const toctou = makeNativeEnv({
+    verifyAuthorization: async req => {
+      toctou.remember('rev-v2-concurrent');
+      return {ok: true, authorized: true, ...req};
+    }
+  });
+  const rToctou = await toctou.dispatch({type: 'yod:ppp:apply', proposal: toctou.buildProp()});
+  assert.equal(toctou.writes.length, 0);
+  assert.equal(rToctou.error, 'conflicto_revision');
+
+  // 6. Verified positive flow + durable idempotency + single-use receipt enforcement!
+  const okEnv = makeNativeEnv({verifyAuthorization: async req => ({ok: true, authorized: true, ...req})});
+  const prop1 = okEnv.buildProp();
+  const rOk = await okEnv.dispatch({type: 'yod:ppp:apply', proposal: prop1});
+  assert.equal(okEnv.writes.length, 1);
+  assert.equal(okEnv.writes[0].reconcile, false);
+  assert.equal(okEnv.writes[0].write_allowed, true);
+  assert.equal(rOk.ok, true);
+
+  // Replay of same request_id replays cached receipt WITHOUT a second write!
+  await okEnv.dispatch({type: 'yod:ppp:apply', proposal: prop1});
+  assert.equal(okEnv.writes.length, 1);
+
+  // Different request_id on the current rev-v2 attempting to reuse the SAME receipt_id -> REJECTED (human_receipt_reused), 0 extra writes!
+  const currentVols = okEnv.bridge.snapshot().volumes;
+  const prop2 = okEnv.buildProp({
+    request_id: 'board-volumes-' + 'e'.repeat(48),
+    revision: 'rev-v2', base_revision: 'rev-v2', base_version: 'rev-v2',
+    before_volumes: structuredClone(currentVols)
+  });
+  prop2.human_approval.receipt_id = prop1.human_approval.receipt_id;
+  const rReuse = await okEnv.dispatch({type: 'yod:ppp:apply', proposal: prop2});
+  assert.equal(okEnv.writes.length, 1);
+  assert.equal(rReuse.error, 'human_receipt_reused');
+});
+
+test('R2-04 Receptor PPP: parseCanonicalJsonStrict y canonicalJson cumplen RFC 8785', () => {
+  assert.throws(() => agentBridge.parseCanonicalJsonStrict('{"a":1,"a":2}'), /duplicate_json_key/);
+  assert.throws(() => agentBridge.parseCanonicalJsonStrict('{"\\u0061":1,"a":2}'), /duplicate_json_key/);
+  assert.throws(() => agentBridge.parseCanonicalJsonStrict('{"s":"\\uD800"}'), /invalid_json_unicode/);
+  assert.throws(() => agentBridge.parseCanonicalJsonStrict('{"n":1e500}'), /invalid_json_number/);
+  assert.equal(agentBridge.canonicalJson(-0), '0');
+  assert.equal(versionBridge.canonicalJson(-0), '0');
+  assert.throws(() => agentBridge.canonicalJson(NaN), /invalid_json_number/);
+  assert.throws(() => versionBridge.canonicalJson(Infinity), /invalid_json_number/);
+});
