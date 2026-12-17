@@ -181,6 +181,7 @@
    const originalNonce=nonce,originalBinding=binding,originalCase=saved?.caseId;
    const send=receipt=>{if(!disposed&&nonce===originalNonce&&binding===originalBinding&&saved?.caseId===originalCase)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,receipt},win.location.origin);};
    if(volumeBusy)return;
+   volumeBusy=true;
    try{
     if(proposal?.reconcile_only===true)throw Error('propuesta_invalida');
     if(modelType!=='vertical'||!saved?.native||!saved.volumeCapability?.read||!saved.volumeCapability.write||typeof applyVolumes!=='function'||proposal?.kind!=='native_volumes'||!id(proposal.request_id)||proposal.case_id!==(binding.agent_case_id||binding.case_id)||proposal.board_case_id!==saved.caseId||proposal.scenario_id!==defended)throw Error('propuesta_invalida');
@@ -191,7 +192,6 @@
     if(previous?.receipt){replayCachedReceipt(previous,proposal,send);return;}
     // An uncertain prior attempt on this request_id MUST reconcile read-only, never initiate a blind second write.
     if(previous){
-     volumeBusy=true;
      const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,reconcile:true,write_allowed:false});
      if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
      settleAck(ack,proposal,volumes,originalCase,send);
@@ -212,8 +212,9 @@
     // 3. Single-use receipt check BEFORE contacting server or mutating state.
     if(consumedReceipts.has(approval.receipt_id))throw Error('human_receipt_reused');
 
-    // 4. Mandatory authoritative server verification (fail-closed if missing or rejected!).
+    // 4. R3-02: Mandatory authoritative server verification + durable atomic write claim (fail-closed!).
     if(typeof verifier!=='function')throw Error('human_approval_unverified');
+    const executionId='exec-'+(globalThis.crypto?.randomUUID?globalThis.crypto.randomUUID():String(nowMs)+'-'+Math.random().toString(16).slice(2,10));
     let auth;
     try{
      auth=await verifier({
@@ -224,10 +225,12 @@
       scenario_id:proposal.scenario_id,
       action:'ppp_apply_native_volumes',
       base_version:baseVersion,
-      payload_hash:localHash
+      payload_hash:localHash,
+      claim_write:true,
+      execution_id:executionId
      });
     }catch(err){throw Error(err?.message||'human_approval_unverified');}
-    if(!auth||auth.ok!==true||auth.authorized!==true||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==proposal.request_id||auth.case_id!==proposal.case_id||auth.board_case_id!==saved.caseId||auth.scenario_id!==proposal.scenario_id||auth.action!=='ppp_apply_native_volumes'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
+    if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed===false||(auth.write_claimed!==true&&auth.claim_write!==true)||(auth.execution_id!==undefined&&auth.execution_id!==executionId)||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==proposal.request_id||auth.case_id!==proposal.case_id||auth.board_case_id!==saved.caseId||auth.scenario_id!==proposal.scenario_id||auth.action!=='ppp_apply_native_volumes'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
      throw Error(auth?.error==='board_changed'?'conflicto_revision':auth?.error||'human_approval_unverified');
     }
 
@@ -241,7 +244,6 @@
     // 6. Atomically record single-use receipt & request intent BEFORE transport write.
     consumedReceipts.set(approval.receipt_id,{request_id:proposal.request_id,payload_hash:localHash,fingerprint});
     volumeRequests.set(proposal.request_id,{fingerprint,receipt_id:approval.receipt_id});
-    volumeBusy=true;
     const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,reconcile:false,write_allowed:true,human_approval:copy(approval)});
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
     settleAck(ack,proposal,volumes,originalCase,send);

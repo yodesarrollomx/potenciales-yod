@@ -239,35 +239,15 @@
   // Verify financial version before calling server (S10).
   if(store.model.revision!==baseVersion||approval.base_version!==store.model.revision)throw Error('conflicto_revision');
 
-  // R2-02: mandatory authoritative server verification (fail-closed if missing or rejected)
-  // BEFORE EVERY write, including pending-job retries (store.job?.request_id === p.request_id)!
-  if(typeof verifyAuthorization!=='function')throw Error('human_approval_unverified');
-  const authReq={
-   proposal_id:p.request_id,
-   receipt_id:approval.receipt_id,
-   case_id:logicalCaseId,
-   board_case_id:targetBoardId,
-   scenario_id:p.scenario_id,
-   action:'ppp_apply_adjustment',
-   base_version:baseVersion,
-   payload_hash:localHash
-  };
-  let auth;
-  try{auth=await verifyAuthorization(authReq);}catch(err){throw Error(err?.message||'human_approval_unverified');}
-  if(!auth||auth.ok!==true||auth.authorized!==true||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==p.request_id||auth.case_id!==logicalCaseId||auth.board_case_id!==targetBoardId||auth.scenario_id!==p.scenario_id||auth.action!=='ppp_apply_adjustment'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
-   throw Error(auth?.error==='board_changed'?'conflicto_revision':auth?.error||'human_approval_unverified');
-  }
+  // R3-01 + R3-02: authoritative server verification + durable write claim is centralized inside store.flush()
+  // so direct manual retries, compact refresh, and bridge.apply all pass the exact same fail-closed gate!
+  const verifier=typeof verifyAuthorization==='function'?verifyAuthorization:(typeof store.verifyAuthorization==='function'?store.verifyAuthorization:null);
+  if(typeof verifier!=='function')throw Error('human_approval_unverified');
 
-  // Re-check destination, financial base version, and single-use IMMEDIATELY before persisting (TOCTOU guard).
-  if(store.id!==targetBoardId||store.model?.activo!==p.scenario_id)throw Error('propuesta_invalida');
-  if(store.model.revision!==baseVersion||approval.base_version!==store.model.revision)throw Error('conflicto_revision');
-  const postAuthReceipt=ledger.consumedReceipts.get(approval.receipt_id);
-  if(postAuthReceipt&&(postAuthReceipt.request_id!==p.request_id||postAuthReceipt.payload_hash!==localHash||postAuthReceipt.completed))throw Error('human_receipt_reused');
-
-  // Pending-job retry path: ALSO gated by full server verification, version match, receipt_id and payload_hash!
+  // Pending-job retry path: validate identity/hash match, then delegate to centralized store.flush() guard.
   if(store.job?.request_id===p.request_id){
-   if(store.job.caso_id!==store.id||store.job.escenario_id!==p.scenario_id||store.job.revision_esperada!==baseVersion||store.job.receipt_id!==approval.receipt_id||store.job.payload_hash!==localHash||JSON.stringify(store.job.inputs)!==JSON.stringify(Object.fromEntries(p.cambios.map(c=>[c.campo,c.valor]))))throw Error('propuesta_invalida');
-   const flushed=await store.flush();
+   if(store.job.caso_id!==store.id||store.job.board_case_id!==targetBoardId||store.job.case_id!==logicalCaseId||store.job.escenario_id!==p.scenario_id||store.job.revision_esperada!==baseVersion||store.job.base_version!==baseVersion||store.job.action!=='ppp_apply_adjustment'||store.job.receipt_id!==approval.receipt_id||store.job.payload_hash!==localHash||JSON.stringify(store.job.inputs)!==JSON.stringify(Object.fromEntries(p.cambios.map(c=>[c.campo,c.valor]))))throw Error('propuesta_invalida');
+   const flushed=await store.flush({verifyAuthorization:verifier,now,throwOnAuthError:true});
    if(flushed){
     ledger.consumedReceipts.set(approval.receipt_id,{request_id:p.request_id,payload_hash:localHash,completed:true});
     ledger.completedRequests.set(p.request_id,{receipt_id:approval.receipt_id,payload_hash:localHash});
@@ -276,23 +256,47 @@
   }
 
   const inputs=validateProposal(store,p);
-  ledger.consumedReceipts.set(approval.receipt_id,{request_id:p.request_id,payload_hash:localHash,completed:false});
-  store.job={tipo:'sheet-cantidades',caso_id:store.id,escenario_id:store.model.activo,revision_esperada:store.model.revision,inputs,request_id:p.request_id,receipt_id:approval.receipt_id,payload_hash:localHash};
-  store.notify();
-  const flushed=await store.flush();
+  const newJob={
+   tipo:'sheet-cantidades',
+   caso_id:store.id,
+   board_case_id:targetBoardId,
+   case_id:logicalCaseId,
+   escenario_id:store.model.activo,
+   revision_esperada:store.model.revision,
+   base_version:baseVersion,
+   action:'ppp_apply_adjustment',
+   inputs,
+   request_id:p.request_id,
+   receipt_id:approval.receipt_id,
+   payload_hash:localHash,
+   human_approval:JSON.parse(JSON.stringify(approval)),
+   motivo:p.motivo??'',
+   cambios:p.cambios.map(c=>({campo:c.campo,antes:c.antes,valor:c.valor}))
+  };
+  store.job=newJob;
+  let flushed;
+  try{
+   flushed=await store.flush({verifyAuthorization:verifier,now,throwOnAuthError:true});
+  }catch(err){
+   // Never leave a never-sent rejected proposal dirty in store.job.
+   if(store.job===newJob){store.job=null;store.error='';store.notify();}
+   throw err;
+  }
+  ledger.consumedReceipts.set(approval.receipt_id,{request_id:p.request_id,payload_hash:localHash,completed:flushed===true});
   if(flushed){
-   ledger.consumedReceipts.set(approval.receipt_id,{request_id:p.request_id,payload_hash:localHash,completed:true});
    ledger.completedRequests.set(p.request_id,{receipt_id:approval.receipt_id,payload_hash:localHash});
   }
   return flushed;
  }
- const SAFE_APPLY_ERRORS=new Set(['conflicto_revision','recibos_pendientes','campo_invalido','propuesta_invalida','human_presence_proof_required','human_approval_unverified','human_receipt_reused','human_receipt_revoked','human_receipt_expired','human_receipt_mismatch','invalid_human_receipt','payload_hash_mismatch','board_changed']);
+ const SAFE_APPLY_ERRORS=new Set(['conflicto_revision','recibos_pendientes','campo_invalido','propuesta_invalida','human_presence_proof_required','human_approval_unverified','human_receipt_reused','human_receipt_revoked','human_receipt_expired','human_receipt_mismatch','invalid_human_receipt','payload_hash_mismatch','board_changed','write_already_claimed','voice_credential_cannot_approve','human_approver_not_authorized']);
  function mount(store,{win=window,labelFor=id=>id,verifyAuthorization=null,now=Date.now}={}){
   if(win.parent===win||new URL(win.location.href).searchParams.get('agent')!=='1')return{publish(){},dispose(){}};
   const origin=win.location.origin;
   let reference;try{reference=new URL(win.document.referrer);}catch{return{publish(){},dispose(){}};}
   if(reference.origin!==origin||!/^\/yod-portal\/despacho3d\//.test(reference.pathname))return{publish(){},dispose(){}};
   const verifier=typeof verifyAuthorization==='function'?verifyAuthorization:(typeof win.YODBoardVerify==='function'?win.YODBoardVerify:null);
+  if(verifier&&typeof store.verifyAuthorization!=='function')store.verifyAuthorization=verifier;
+  if(typeof now==='function'&&store.now===Date.now)store.now=now;
   let nonce=null,disposed=false,busy=false;
   function send(payload){if(nonce&&!disposed)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,...payload},origin);}
   function publish(replay=true){const value=snapshot(store,labelFor);if(value)send({board:value});if(replay&&!busy)for(const receipt of store.readyReceipts?.()||[])send({receipt:{ok:true,...receipt}});}

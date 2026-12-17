@@ -338,3 +338,278 @@ test('R2-04 Receptor PPP: parseCanonicalJsonStrict y canonicalJson cumplen RFC 8
   assert.throws(() => agentBridge.canonicalJson(NaN), /invalid_json_number/);
   assert.throws(() => versionBridge.canonicalJson(Infinity), /invalid_json_number/);
 });
+
+test('R3-01 Recuperación patrimonial: Store.restore() preserva y valida autorización; flush() centraliza bloqueo en reintento manual, recibo vencido y ACK perdido; edición humana intacta', async () => {
+  let clock = Date.parse('2026-12-17T18:10:00Z');
+  let remoteModel = patrimonialModel('rev-1', 15000);
+  const writes = [];
+  let failPost = true;
+  let verifyCalls = 0;
+  let allowServer = true;
+
+  const verifyAuthorization = async req => {
+    verifyCalls++;
+    assert.equal(req.claim_write, true);
+    assert.ok(typeof req.execution_id === 'string' && req.execution_id.startsWith('exec-'));
+    if (!allowServer) return {ok: false, authorized: false, error: 'human_receipt_revoked'};
+    return {ok: true, authorized: true, write_claimed: true, claim_write: true, claim_id: 'wclaim-' + randomUUID(), ...req};
+  };
+
+  const makeStore = (extra = {}) => new Store({
+    id: 'ptm-gaston-01',
+    get: async () => structuredClone(remoteModel),
+    post: async payload => {
+      if (failPost) throw Error('network_dropped');
+      writes.push(structuredClone(payload));
+      remoteModel = patrimonialModel('rev-after-' + writes.length, payload.inputs.inRenta);
+      return structuredClone(remoteModel);
+    },
+    now: () => clock,
+    ...extra
+  });
+
+  // 1. Trigger a pending agent job via transient post failure and capture snapshot (cache).
+  const s1 = makeStore({verifyAuthorization});
+  s1.load(structuredClone(remoteModel));
+  const prop = signPatrimonialProposal({}, clock);
+  assert.equal(await agentBridge.apply(s1, prop, {verifyAuthorization, now: () => clock}), false);
+  assert.equal(writes.length, 0);
+  const savedCache = structuredClone(s1.snapshot());
+  assert.equal(savedCache.job.receipt_id, prop.human_approval.receipt_id);
+  assert.equal(savedCache.job.payload_hash, prop.payload_hash);
+  assert.equal(savedCache.job.action, 'ppp_apply_adjustment');
+  assert.equal(savedCache.job.base_version, 'rev-1');
+  assert.equal(savedCache.job.board_case_id, 'ptm-gaston-01');
+  assert.deepEqual(savedCache.job.human_approval, prop.human_approval);
+
+  // 2. Store.restore() rejects any agent job missing authorization fields or with tampered localStorage inputs!
+  for (const mutate of [
+    c => { delete c.job.human_approval; },
+    c => { delete c.job.receipt_id; },
+    c => { delete c.job.payload_hash; },
+    c => { delete c.job.action; },
+    c => { delete c.job.base_version; },
+    c => { delete c.job.board_case_id; },
+    c => { c.job.inputs.inRenta = 99999; }, // tampered localStorage input vs cambios/hash!
+    c => { c.job.human_approval.channel = 'human_ui_click'; }
+  ]) {
+    const badCache = structuredClone(savedCache);
+    mutate(badCache);
+    assert.throws(() => makeStore().restore(badCache), /borrador_invalido/);
+  }
+
+  // 3. Reload (Store.restore) preserves authorization metadata, and manual store.flush() WITHOUT verifier fails closed (0 writes)!
+  failPost = false;
+  const restoredNoVerifier = makeStore(); // no verifyAuthorization!
+  restoredNoVerifier.restore(structuredClone(savedCache));
+  assert.equal(restoredNoVerifier.job.receipt_id, prop.human_approval.receipt_id);
+  assert.equal(restoredNoVerifier.job.payload_hash, prop.payload_hash);
+  assert.equal(await restoredNoVerifier.flush(), false); // not verified yet
+  assert.equal(await restoredNoVerifier.refresh(), true);
+  assert.equal(await restoredNoVerifier.flush(), false);
+  assert.equal(restoredNoVerifier.error, 'human_approval_unverified');
+  assert.equal(writes.length, 0);
+
+  // 4. Reload + receipt expired (> 120s) -> manual store.flush() refuses with human_receipt_expired, 0 server verify calls, 0 writes!
+  const beforeVerifyCalls = verifyCalls;
+  const restoredExpired = makeStore({verifyAuthorization});
+  restoredExpired.restore(structuredClone(savedCache));
+  assert.equal(await restoredExpired.refresh(), true);
+  clock += 120001;
+  assert.equal(await restoredExpired.flush(), false);
+  assert.equal(restoredExpired.error, 'human_receipt_expired');
+  assert.equal(verifyCalls, beforeVerifyCalls);
+  assert.equal(writes.length, 0);
+
+  // 5. Reload + lost ACK (Sheet already advanced to rev-2) -> refresh sets conflicto_revision, retryable=false, flush=false (even if replayReady forced), 0 writes!
+  clock = Date.parse('2026-12-17T18:10:05Z');
+  remoteModel = patrimonialModel('rev-2-lost-ack', 19200);
+  const restoredLostAck = makeStore({verifyAuthorization});
+  restoredLostAck.restore(structuredClone(savedCache));
+  assert.equal(await restoredLostAck.refresh(), false);
+  assert.equal(restoredLostAck.error, 'conflicto_revision');
+  assert.equal(restoredLostAck.retryable(), false);
+  assert.equal(await restoredLostAck.flush(), false);
+  restoredLostAck.replayReady = true;
+  assert.equal(await restoredLostAck.flush(), false);
+  assert.equal(writes.length, 0);
+
+  // 6. Reload + in-memory tampered job.inputs -> flush catches payload_hash_mismatch, 0 writes!
+  remoteModel = patrimonialModel('rev-1', 15000);
+  const restoredTampered = makeStore({verifyAuthorization});
+  restoredTampered.restore(structuredClone(savedCache));
+  assert.equal(await restoredTampered.refresh(), true);
+  restoredTampered.job.inputs.inRenta = 88888;
+  assert.equal(await restoredTampered.flush(), false);
+  assert.equal(restoredTampered.error, 'payload_hash_mismatch');
+  assert.equal(writes.length, 0);
+
+  // 7. Reload + valid unexpired receipt + server revokes -> 0 writes!
+  allowServer = false;
+  const restoredRevoked = makeStore({verifyAuthorization});
+  restoredRevoked.restore(structuredClone(savedCache));
+  assert.equal(await restoredRevoked.refresh(), true);
+  assert.equal(await restoredRevoked.flush(), false);
+  assert.equal(restoredRevoked.error, 'human_receipt_revoked');
+  assert.equal(writes.length, 0);
+
+  // 8. Reload + valid unexpired receipt + server approves -> manual store.flush() succeeds ONCE!
+  allowServer = true;
+  const restoredOk = makeStore({verifyAuthorization});
+  restoredOk.restore(structuredClone(savedCache));
+  assert.equal(await restoredOk.refresh(), true);
+  assert.equal(await restoredOk.flush(), true);
+  assert.equal(writes.length, 1);
+  assert.equal(restoredOk.job, null);
+  assert.equal(restoredOk.model.revision, 'rev-after-1');
+
+  // 9. Direct legitimate human edit (NO verifyAuthorization, NO human_approval) remains 100% intact across save/restore/flush!
+  const humanStore = makeStore(); // NO verifyAuthorization!
+  humanStore.load(structuredClone(remoteModel));
+  humanStore.change('inRenta', 21500);
+  const humanCache = structuredClone(humanStore.snapshot());
+  const humanRestored = makeStore(); // NO verifyAuthorization!
+  humanRestored.restore(humanCache);
+  assert.equal(await humanRestored.refresh(), true);
+  assert.equal(await humanRestored.flush(), true);
+  assert.equal(writes.length, 2);
+  assert.equal(humanRestored.model.inputs.inRenta, 21500);
+});
+
+test('R3-02 Consumo único durable en ambos puentes PPP: 2 instancias concurrentes y reinicio producen exactamente 1 escritura', async () => {
+  // Durable atomic server-side claim coordinator (mirrors POST /board/verify-approval with claim_write:true).
+  const durableClaims = new Map();
+  let claimQueue = Promise.resolve();
+  const makeServerVerifier = () => async req => {
+    assert.equal(req.claim_write, true);
+    const run = async () => {
+      await new Promise(r => setTimeout(r, 15));
+      if (durableClaims.has(req.receipt_id) || durableClaims.has(req.proposal_id)) {
+        return {ok: false, authorized: false, error: 'write_already_claimed'};
+      }
+      const claim = {claim_id: 'wclaim-' + randomUUID(), ...req};
+      durableClaims.set(req.receipt_id, claim);
+      durableClaims.set(req.proposal_id, claim);
+      return {ok: true, authorized: true, write_claimed: true, claim_write: true, ...claim};
+    };
+    const next = claimQueue.then(run, run);
+    claimQueue = next.catch(() => {});
+    return next;
+  };
+
+  // --- (A) Patrimonial bridge: 2 concurrent Store instances with the SAME receipt + request_id ---
+  let patWrites = 0;
+  const makePatStore = () => {
+    const s = new Store({
+      id: 'ptm-gaston-01',
+      get: async () => patrimonialModel('rev-1', 15000),
+      post: async payload => {
+        patWrites++;
+        return patrimonialModel('rev-after-' + patWrites, payload.inputs.inRenta);
+      }
+    });
+    s.load(patrimonialModel('rev-1', 15000));
+    return s;
+  };
+  const patProp = signPatrimonialProposal();
+  const [patRes1, patRes2] = await Promise.allSettled([
+    agentBridge.apply(makePatStore(), structuredClone(patProp), {verifyAuthorization: makeServerVerifier()}),
+    agentBridge.apply(makePatStore(), structuredClone(patProp), {verifyAuthorization: makeServerVerifier()})
+  ]);
+  assert.equal(patWrites, 1);
+  assert.equal([patRes1, patRes2].filter(r => r.status === 'fulfilled' && r.value === true).length, 1);
+  assert.equal([patRes1, patRes2].filter(r => r.status === 'rejected' && r.reason.message === 'write_already_claimed').length, 1);
+
+  // Post-restart 3rd fresh Store instance retrying the SAME receipt -> 0 additional writes!
+  await assert.rejects(
+    () => agentBridge.apply(makePatStore(), structuredClone(patProp), {verifyAuthorization: makeServerVerifier()}),
+    /write_already_claimed/
+  );
+  assert.equal(patWrites, 1);
+
+  // Fail-closed if server returns write_claimed:false (unclaimed read-only check)!
+  const unclaimedProp = signPatrimonialProposal({request_id: 'board-' + 'f'.repeat(48)});
+  await assert.rejects(
+    () => agentBridge.apply(makePatStore(), unclaimedProp, {
+      verifyAuthorization: async req => ({...req, ok: true, authorized: true, write_claimed: false, claim_write: false})
+    }),
+    /human_approval_unverified/
+  );
+  assert.equal(patWrites, 1);
+
+  // --- (B) Native volumes bridge: 2 concurrent versionBridge instances + post-restart instance ---
+  const list = [{id: 'esc-def', nombre: 'Defendido', inputs: {inArea: 800}}];
+  const cap = {schema: 2, read: true, write: true, max_volumes: 16, fields: nativeVolumes.fields, allocation_modes: ['preserve', 'built_area'], shared_resources: []};
+  const original = {schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{id: 'body-a', values: Object.fromEntries(nativeVolumes.fields.map(f => [f.id, f.id === 'name' ? 'Torre A' : null]))}]};
+  let nativeWrites = 0;
+
+  const spawnNativeInstance = () => {
+    let listener, waiter = null;
+    const view = {caseId: 'ptm-ruisenor', scenarios: structuredClone(list), active: 'esc-def'};
+    const canonical = {'esc-def': structuredClone(original)};
+    const parent = {postMessage: m => { if (m.receipt && waiter) { const w = waiter; waiter = null; w(m.receipt); } }};
+    const win = {
+      parent,
+      location: {href: 'https://yod.test/potenciales-yod/mixto.html?agent=1', origin: 'https://yod.test'},
+      document: {referrer: 'https://yod.test/yod-portal/despacho3d/index.html'},
+      addEventListener: (_n, f) => { listener = f; },
+      removeEventListener() {}
+    };
+    let bridge;
+    const remember = (revision = 'rev-v1') => bridge.remember({caseId: 'ptm-ruisenor', revision, scenarios: list, active: 'esc-def', native: true, volumesByScenario: canonical, volumeCapability: cap});
+    bridge = versionBridge.create({
+      modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes,
+      verifyAuthorization: makeServerVerifier(),
+      applyVolumes: async req => {
+        nativeWrites++;
+        const full = {...req.volumes, volumes: req.volumes.volumes.map(row => ({id: row.id, values: {...original.volumes[0].values, ...row.values, units: 14}}))};
+        canonical['esc-def'] = full;
+        remember('rev-v2');
+        return {ok: true, request_id: req.request_id, case_id: 'ptm-ruisenor', scenario_id: 'esc-def', base_revision: 'rev-v1', revision: 'rev-v2', native_collection: full, calculated: true};
+      }
+    });
+    remember();
+    const send = data => listener({source: parent, origin: win.location.origin, data: {version: 1, case_id: 'ptm-ruisenor', board_case_id: 'ptm-ruisenor', nonce: 'n-conc', ...data}});
+    send({type: 'yod:ppp:hello', agent_case_id: 'torre-ruisenor', scenario_id: 'esc-def'});
+    return {
+      dispatch: proposal => new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { waiter = null; reject(new Error('receipt_timeout')); }, 3000);
+        waiter = r => { clearTimeout(timer); resolve(r); };
+        send({type: 'yod:ppp:apply', proposal});
+      })
+    };
+  };
+
+  const now = Date.now();
+  const nativeProp = {
+    kind: 'native_volumes', request_id: 'board-volumes-' + '9'.repeat(48),
+    case_id: 'torre-ruisenor', board_case_id: 'ptm-ruisenor', scenario_id: 'esc-def',
+    revision: 'rev-v1', base_revision: 'rev-v1', base_version: 'rev-v1',
+    motivo: 'R3-02 concurrente nativo', before_volumes: structuredClone(original),
+    volumes: (() => { const v = nativeVolumes.project(original); v.volumes[0].values.residential_levels = 9; return v; })(),
+    user_confirmed: true, apply_requested_at: new Date(now - 1000).toISOString(), apply_expires_at: new Date(now + 119000).toISOString()
+  };
+  nativeProp.payload_hash = createHash('sha256').update(versionBridge.canonicalJson(versionBridge.nativeProposalCanonicalPayload(nativeProp)), 'utf8').digest('hex');
+  nativeProp.human_approval = {
+    version: 2, receipt_id: 'hclick-' + randomUUID(), case_id: nativeProp.case_id, board_case_id: nativeProp.board_case_id,
+    scenario_id: nativeProp.scenario_id, proposal_id: nativeProp.request_id, action: 'ppp_apply_native_volumes',
+    base_version: 'rev-v1', payload_hash: nativeProp.payload_hash, channel: 'webauthn_l2',
+    credential_id: 'cred-dir-es256-01', challenge_id: 'hchal-' + randomUUID(), sign_count: 1,
+    issued_at: new Date(now - 1000).toISOString(), expires_at: new Date(now + 119000).toISOString(),
+    consumed_at: new Date(now - 500).toISOString(), nonce: 'a'.repeat(32), signature: 'b'.repeat(64)
+  };
+
+  const [natR1, natR2] = await Promise.all([
+    spawnNativeInstance().dispatch(structuredClone(nativeProp)),
+    spawnNativeInstance().dispatch(structuredClone(nativeProp))
+  ]);
+  assert.equal(nativeWrites, 1);
+  assert.equal([natR1, natR2].filter(r => r.ok === true).length, 1);
+  assert.equal([natR1, natR2].filter(r => r.ok === false && r.error === 'write_already_claimed').length, 1);
+
+  // Post-restart 3rd native bridge instance retrying the same receipt -> 0 additional writes!
+  const natR3 = await spawnNativeInstance().dispatch(structuredClone(nativeProp));
+  assert.equal(nativeWrites, 1);
+  assert.equal(natR3.ok, false);
+  assert.equal(natR3.error, 'write_already_claimed');
+});
