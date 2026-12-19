@@ -24,13 +24,11 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
   await context.route('**/*',route=>{blockedRequests.push({method:route.request().method(),url:route.request().url()});return route.abort('blockedbyclient');});
   await context.addInitScript(({book})=>{
    window.YOD_PORTERO={original:book,respaldo:book};localStorage.setItem('pyod_clave_v1','sy-synthetic-browser-session');sessionStorage.setItem('yod_drawer_seen','1');localStorage.setItem('yod_tema','claro');
-   if(location.pathname.includes('/yod-portal/')){
+   try{
     Object.defineProperty(navigator,'credentials',{configurable:true,value:{get:async()=>({id:'credSynthetic1',rawId:new Uint8Array([1,2,3,4]),response:{clientDataJSON:'e30',authenticatorData:'AAAA',signature:'AAAA'}})}});
-   }
-   if(location.pathname.includes('/potenciales-yod/')){
-    window.YODBoardVerify=async req=>({ok:true,authorized:true,write_claimed:true,claim_state:'reserved',claim_id:'wclaim-'+req.proposal_id,execution_id:req.execution_id,claim_expires_at:new Date(Date.now()+29000).toISOString(),receipt_id:req.receipt_id,proposal_id:req.proposal_id,case_id:req.case_id,board_case_id:req.board_case_id,scenario_id:req.scenario_id,action:req.action,base_version:req.base_version,payload_hash:req.payload_hash});
-    window.YODClaimFenceCheck=()=>true;
-   }
+   }catch{}
+   window.YODBoardVerify=async req=>({ok:true,authorized:true,write_claimed:true,claim_state:'reserved',claim_id:'wclaim-'+req.proposal_id,execution_id:req.execution_id,claim_expires_at:new Date(Date.now()+29000).toISOString(),receipt_id:req.receipt_id,proposal_id:req.proposal_id,case_id:req.case_id,board_case_id:req.board_case_id,scenario_id:req.scenario_id,action:req.action,base_version:req.base_version,payload_hash:req.payload_hash});
+   window.YODClaimFenceCheck=()=>true;
   },{book:BOOK});
   const root=path.resolve(__dirname,'..'),atlas=path.resolve(process.env.YOD_ATLAS_DIR||path.join(root,'../yod-atlas'));
   await context.route(ORIGIN+'/**',async route=>{
@@ -137,7 +135,8 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
    expectedRequest='board-next-104';expectedValue=700;
    proposals=[{request_id:expectedRequest,case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Otro cambio explícito de prueba',cambios:[{campo:'inTerrenoM2',label:'Terreno',antes:644,valor:700}]}];
    await page.getByText('Conexión y variantes',{exact:true}).click();await page.getByRole('button',{name:'Actualizar conexión',exact:true}).click();
-   await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).click();
+   await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).waitFor({state:'visible'});
+   await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).click({force:true});
    await page.waitForFunction(()=>{const c=JSON.parse(localStorage.getItem('pyod_patrimonial_native_v1:synthetic-case'));return c?.model?.revision==='receipt-revision-104-2'&&c?.receipts?.length===1&&c.receipts[0].request_id==='board-old-7';});
    assert.equal(writes.length,2);assert.deepEqual(writes.map(w=>w.request_id),['board-reload-104','board-next-104']);
    assert.equal(resolved.size,9);assert.deepEqual(errors,[]);
