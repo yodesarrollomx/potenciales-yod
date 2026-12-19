@@ -39,7 +39,7 @@ async function signProposal(proposal,seq){
   assert.equal(await frame.locator('[data-input=inTerrenoM2] strong').innerText(),'500');
   await page.waitForFunction(()=>window.board?.focus?.card==='terreno');
   assert.equal(await page.evaluate(()=>board.fields.length),269);
-  const p1=await signProposal({request_id:'board-synthetic-cards',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección solicitada',cambios:[{campo:'inTerrenoM2',valor:644}]},1);
+  const p1=await signProposal({request_id:'board-synthetic-cards',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección solicitada',cambios:[{campo:'inTerrenoM2',antes:500,valor:644}]},1);
   await page.evaluate(proposal=>send('yod:ppp:apply',{proposal}),p1);
   await page.waitForFunction(()=>messages.some(m=>m.receipt?.ok));
   assert.equal(posts.length,1);assert.deepEqual(posts[0].inputs,{inTerrenoM2:644});
@@ -55,7 +55,7 @@ async function signProposal(proposal,seq){
   if(process.env.PPP_SCREENSHOTS){fs.mkdirSync(process.env.PPP_SCREENSHOTS,{recursive:true});await page.screenshot({path:path.join(process.env.PPP_SCREENSHOTS,name+'-agent-cards-'+width+'.png')});if(name==='chromium')console.log('PPP_CARDS_'+width+'='+ (await page.screenshot({type:'jpeg',quality:65})).toString('base64'));}
   // Lost ACK: same request, no duplicate write, recovered without manual data entry.
   loseReceipt=true;
-  const p2=await signProposal({request_id:'board-synthetic-lost',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección solicitada',cambios:[{campo:'inTerrenoM2',valor:700}]},2);
+  const p2=await signProposal({request_id:'board-synthetic-lost',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección solicitada',cambios:[{campo:'inTerrenoM2',antes:644,valor:700}]},2);
   await page.evaluate(proposal=>send('yod:ppp:apply',{proposal}),p2);
   await page.waitForFunction(()=>messages.some(m=>m.receipt?.request_id==='board-synthetic-lost'&&!m.receipt.ok));
   await frame.getByRole('button',{name:'Comprobar guardado'}).click();
@@ -73,7 +73,7 @@ async function signProposal(proposal,seq){
   await page.waitForFunction(()=>window.board?.confirmed);
   assert.equal(await frame.locator('.pn-data-card').count(),0);
   assert.equal(await frame.locator('[data-native-field=inTerrenoM2]').inputValue(),'700');
-  const p3=await signProposal({request_id:'board-original-119',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección en tablero original',cambios:[{campo:'inTerrenoM2',valor:800}]},3);
+  const p3=await signProposal({request_id:'board-original-119',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección en tablero original',cambios:[{campo:'inTerrenoM2',antes:700,valor:800}]},3);
   await page.evaluate(proposal=>send('yod:ppp:apply',{proposal}),p3);
   await page.waitForFunction(()=>messages.some(m=>m.receipt?.request_id==='board-original-119'&&m.receipt.ok));
   assert.equal(await frame.locator('[data-native-field=inTerrenoM2]').inputValue(),'800');
