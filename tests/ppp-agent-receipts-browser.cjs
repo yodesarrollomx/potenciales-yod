@@ -97,7 +97,8 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
    await page.waitForFunction(()=>document.querySelector('.workspace-brief')?.textContent.includes('Sin encargo registrado'));
    assert.equal((await frame.locator('[data-input=inTerrenoM2] strong').textContent()).trim(),'500');
    proposals=[{request_id:'board-reload-104',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección explícita de prueba',cambios:[{campo:'inTerrenoM2',label:'Terreno',antes:500,valor:644}]}];
-   await page.getByText('Conexión y variantes',{exact:true}).click();await page.getByRole('button',{name:'Actualizar conexión',exact:true}).click();
+   await page.getByText('Conexión y variantes',{exact:true}).click();await page.getByRole('button',{name:'Actualizar conexión',exact:true}).click();await page.getByText('Conexión y variantes',{exact:true}).click();
+   await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).waitFor({state:'visible'});
    await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).click();
    await page.getByRole('button',{name:'Comprobar la misma solicitud',exact:true}).waitFor();
    const cached=await page.evaluate(()=>JSON.parse(localStorage.getItem('pyod_patrimonial_native_v1:synthetic-case')));
@@ -134,7 +135,7 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
    // An unconfirmed historical receipt does not consume another proposal's identity or block the seven free slots.
    expectedRequest='board-next-104';expectedValue=700;
    proposals=[{request_id:expectedRequest,case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Otro cambio explícito de prueba',cambios:[{campo:'inTerrenoM2',label:'Terreno',antes:644,valor:700}]}];
-   await page.getByText('Conexión y variantes',{exact:true}).click();await page.getByRole('button',{name:'Actualizar conexión',exact:true}).click();
+   await page.getByText('Conexión y variantes',{exact:true}).click();await page.getByRole('button',{name:'Actualizar conexión',exact:true}).click();await page.getByText('Conexión y variantes',{exact:true}).click();
    await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).waitFor({state:'visible'});
    await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).click({force:true});
    await page.waitForFunction(()=>{const c=JSON.parse(localStorage.getItem('pyod_patrimonial_native_v1:synthetic-case'));return c?.model?.revision==='receipt-revision-104-2'&&c?.receipts?.length===1&&c.receipts[0].request_id==='board-old-7';});
