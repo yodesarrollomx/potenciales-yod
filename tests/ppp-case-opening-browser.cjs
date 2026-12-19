@@ -1,14 +1,23 @@
 'use strict';
 // The checked-in Patrimonial HTML, opener, Store and bridge run together. All requests are intercepted.
 const {chromium,webkit}=require('playwright'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
-const {install}=require('./ppp-fixture.js'),fixture=require('./fixtures/patrimonial-native.json');
+const {install}=require('./ppp-fixture.js'),fixture=require('./fixtures/patrimonial-native.json'),bridge=require('../ppp-agent-bridge.js');
 const session='sy-synthetic-browser-session';
+async function buildConflictAgentJob(oldModel){
+ const active=oldModel.escenarios.find(e=>e.id===oldModel.activo);
+ const cambios=[{campo:'inCus',antes:active.inputs.inCus,valor:4}];
+ const now=Date.now(),issued=new Date(now).toISOString(),expires=new Date(now+120000).toISOString();
+ const proposal={request_id:'board-uncertain-140',case_id:'synthetic-case',board_case_id:'synthetic-case',scenario_id:oldModel.activo,revision:oldModel.revision,motivo:'Ajuste en vuelo de prueba',cambios};
+ const payload_hash=await bridge.computeProposalPayloadHash(proposal);
+ const receipt_id='hclick-14014014-1401-4140-8140-140140140140';
+ return {tipo:'sheet-cantidades',caso_id:'synthetic-case',board_case_id:'synthetic-case',case_id:'synthetic-case',escenario_id:oldModel.activo,revision_esperada:oldModel.revision,base_version:oldModel.revision,action:'ppp_apply_adjustment',inputs:{inCus:4},request_id:'board-uncertain-140',receipt_id,payload_hash,motivo:proposal.motivo,cambios,human_approval:{version:2,receipt_id,case_id:'synthetic-case',board_case_id:'synthetic-case',scenario_id:oldModel.activo,proposal_id:'board-uncertain-140',action:'ppp_apply_adjustment',base_version:oldModel.revision,payload_hash,channel:'webauthn_l2',credential_id:'credSynthetic140',challenge_id:'hchal-14014014-1401-4140-8140-140140140140',sign_count:1,issued_at:issued,expires_at:expires,consumed_at:issued,nonce:'a'.repeat(32),signature:'b'.repeat(64)}};
+}
 const parent='<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><body style="margin:0"><iframe title="PPP" src="/potenciales-yod/patrimonial.html?open=synthetic-case&agent=1&embed=1&view=cards" style="width:100%;height:100vh;border:0"></iframe><script>window.board=null;addEventListener("message",e=>{if(e.origin===location.origin&&e.source===document.querySelector("iframe").contentWindow&&e.data?.type==="yod:ppp:state"&&e.data.nonce==="opening-test-140")window.board=e.data.board;});setInterval(()=>document.querySelector("iframe").contentWindow.postMessage({type:"yod:ppp:hello",version:1,nonce:"opening-test-140",case_id:"synthetic-case"},location.origin),100);</script>';
 (async()=>{for(const [engineName,engine] of Object.entries({chromium,webkit})){
  const browser=await engine.launch();try{for(const width of [1280,390])for(const scenario of ['catalog-independent','transient','wrong-case','revoked','pending-conflict','job-conflict','invalid-native','board-denied','typed-validation','inactive-cap'])for(const presentation of ['catalog-independent','inactive-cap'].includes(scenario)?['cards','board']:['pending-conflict','job-conflict'].includes(scenario)?['board']:['cards']){
   const context=await browser.newContext({viewport:{width,height:900},reducedMotion:'reduce'});await install(context,{seed:null});
   const reads=[],businessPosts=[],errors=[];let caseReads=0,corrected=false,releaseOpeningRead=null,signalHeld;const openingHeld=new Promise(resolve=>signalHeld=resolve);
-  if(['pending-conflict','job-conflict'].includes(scenario))await context.addInitScript(({model,job})=>{const old=JSON.parse(JSON.stringify(model));old.revision+='-older';localStorage.setItem('pyod_patrimonial_native_v1:synthetic-case',JSON.stringify({model:old,metadata:{caso_id:'synthetic-case',nombre_caso:'PPP de prueba',palabra:'ensayo',version:1},pending:job?{}:{inCus:4},job:job?{tipo:'sheet-cantidades',caso_id:'synthetic-case',escenario_id:old.activo,revision_esperada:old.revision,inputs:{inCus:4},request_id:'board-uncertain-140'}:null,receipts:[]}));},{model:fixture,job:scenario==='job-conflict'});
+  if(['pending-conflict','job-conflict'].includes(scenario)){const oldModel=structuredClone(fixture);oldModel.revision+='-older';const seededJob=scenario==='job-conflict'?await buildConflictAgentJob(oldModel):null;await context.addInitScript(({oldModel,seededJob})=>{localStorage.setItem('pyod_patrimonial_native_v1:synthetic-case',JSON.stringify({model:oldModel,metadata:{caso_id:'synthetic-case',nombre_caso:'PPP de prueba',palabra:'ensayo',version:1},pending:seededJob?{}:{inCus:4},job:seededJob,receipts:[]}));},{oldModel,seededJob});}
   await context.route('https://script.google.com/**',async route=>{
    const request=route.request(),url=new URL(request.url()),action=url.searchParams.get('recurso');let out={ok:true};
    if(request.method()==='POST'){const payload=request.postDataJSON();

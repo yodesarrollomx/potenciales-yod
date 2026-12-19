@@ -326,7 +326,8 @@
       root.querySelector('#pnCaseNotes').oninput=e=>{metadataDraft.notas_caso=e.target.value;persist();};
       persist();
     }
-    if(cache){store.restore(cache);if(model)store.acceptRead(model);}else store.load(model);
+    try{if(cache){store.restore(cache);if(model)store.acceptRead(model);}else store.load(model);}
+    catch(err){destroyed=true;agentBridge?.dispose();clearTimeout(timer);store.destroy();root.remove();legacy.forEach(e=>e.hidden=false);document.body.classList.remove('patrimonial-native');throw err;}
     return {store,destroy(){persist();destroyed=true;agentBridge?.dispose();clearTimeout(timer);store.destroy();root.remove();legacy.forEach(e=>e.hidden=false);document.body.classList.remove('patrimonial-native');},clearCache(){removeCache(store.id);}};
   }
   return {Store,validate,validateReceipts,assertWriteClaimActive,createAuthorizedPatrimonialWriter,fenceWriteClaim,isWriteClaimFenced,clearWriteClaimFence,MAX_AGENT_RECEIPTS,mount,cached,saveCache,removeCache};
