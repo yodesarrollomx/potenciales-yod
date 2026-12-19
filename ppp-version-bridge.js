@@ -13,11 +13,38 @@
  const HUMAN_APPROVAL_KEYS=['version','receipt_id','case_id','board_case_id','scenario_id','proposal_id','action','base_version','payload_hash','channel','credential_id','challenge_id','sign_count','issued_at','expires_at','consumed_at','nonce','signature'];
  const exactKeys=(v,keys)=>plainObject(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(v,k));
  const FROZEN_STATUS_RE=/^(frozen|congelado|read_only|readonly|archived|archivado)$/i;
+ const FROZEN_EXACT_RE=/^(frozen|congelado)$/i;
+ const ARCHIVED_EXACT_RE=/^(archived|archivado)$/i;
+ const READONLY_EXACT_RE=/^(read_only|readonly)$/i;
+ const SAFE_KIND_RE=/^[A-Za-z0-9_.:-]{1,40}$/;
  function isFrozenEntry(v){
   if(!v||typeof v!=='object'||Array.isArray(v))return false;
   if(v.frozen===true||v.congelado===true||v.read_only===true||v.readOnly===true||v.archived===true||v.archivado===true)return true;
   const status=typeof v.estado==='string'?v.estado:(typeof v.status==='string'?v.status:'');
   return FROZEN_STATUS_RE.test(status.trim());
+ }
+ function extractScenarioMeta(raw,stateEntry=null,{caseFrozen=false,frozenSet=null,activeId=null}={}){
+  const sid=raw?.id;
+  const statusRaw=typeof raw?.estado==='string'?raw.estado:(typeof raw?.status==='string'?raw.status:(typeof stateEntry?.estado==='string'?stateEntry.estado:(typeof stateEntry?.status==='string'?stateEntry.status:'')));
+  const statusTrim=statusRaw.trim();
+  const archived=Boolean(raw?.archived===true||raw?.archivado===true||stateEntry?.archived===true||stateEntry?.archivado===true||ARCHIVED_EXACT_RE.test(statusTrim));
+  const frozen=Boolean(caseFrozen||(sid&&frozenSet?.has(sid))||raw?.frozen===true||raw?.congelado===true||stateEntry?.frozen===true||stateEntry?.congelado===true||FROZEN_EXACT_RE.test(statusTrim));
+  const parentCandidate=raw?.parent_scenario_id||raw?.parentScenarioId||stateEntry?.parent_scenario_id||stateEntry?.parentScenarioId||null;
+  const parent_scenario_id=id(parentCandidate)&&parentCandidate!==sid?parentCandidate:null;
+  const kindRaw=raw?.variant_kind||raw?.variantKind||stateEntry?.variant_kind||stateEntry?.variantKind||(raw?.simulated===true||stateEntry?.simulated===true?'simulated':(parent_scenario_id?'simulated':(raw?.base===true||raw?.isBase===true||raw?.esBase===true?'base':null)));
+  const variant_kind=typeof kindRaw==='string'&&SAFE_KIND_RE.test(kindRaw.trim())?kindRaw.trim():null;
+  const base=Boolean(raw?.base===true||raw?.isBase===true||raw?.esBase===true||variant_kind==='base');
+  const active=Boolean(sid&&activeId&&sid===activeId);
+  const read_only=Boolean(frozen||archived||raw?.read_only===true||raw?.readOnly===true||stateEntry?.read_only===true||stateEntry?.readOnly===true||READONLY_EXACT_RE.test(statusTrim));
+  return{
+   base,
+   active,
+   frozen,
+   read_only,
+   archived,
+   ...(parent_scenario_id?{parent_scenario_id}:{}),
+   ...(variant_kind?{variant_kind}:{})
+  };
  }
 
  function hasLoneSurrogate(str){
@@ -128,7 +155,14 @@
    const frozenSet=new Set();
    if(Array.isArray(scenarios))for(const sc of scenarios)if(sc&&id(sc.id)&&(isFrozenEntry(sc)||isFrozenEntry(states?.[sc.id])))frozenSet.add(sc.id);
    if(Array.isArray(frozenScenarios))for(const sid of frozenScenarios)if(id(sid))frozenSet.add(sid);
-   saved={caseId,revision,list,active,states:copy(states||{}),native:native===true,volumeCapability:capability,volumes:collections,caseFrozen:Boolean(frozen||readOnly||read_only||archived),frozenScenarios:frozenSet};verified=true;
+   const caseFrozen=Boolean(frozen||readOnly||read_only||archived);
+   const scenarioMeta=new Map();
+   if(Array.isArray(scenarios)){
+    for(const sc of scenarios){
+     if(sc&&id(sc.id))scenarioMeta.set(sc.id,extractScenarioMeta(sc,states?.[sc.id]||null,{caseFrozen,frozenSet,activeId:active}));
+    }
+   }
+   saved={caseId,revision,list,active,states:copy(states||{}),native:native===true,volumeCapability:capability,volumes:collections,caseFrozen,frozenScenarios:frozenSet,scenarioMeta};verified=true;
    if(!defended)defended=binding?.scenario_id||latestRegistered(list);
    publish();
   }
@@ -144,13 +178,44 @@
    if(current.pending&&current.draftInputs&&typeof current.draftInputs==='object')for(const[k,v]of Object.entries(current.draftInputs))if(keys.includes(k)&&(v===null||typeof v==='number'&&Number.isFinite(v)))observed[k]=v;
    const sharedFocus=focus&&id(focus.card)&&focus.title?{card:focus.card,title:focus.title,fields:focus.fields.filter(k=>keys.includes(k))}:null;
    const results={};if(saved.native){for(const [k,v]of Object.entries(saved.states[defended]||{}))if(/^[a-zA-Z][a-zA-Z0-9_]{0,60}$/.test(k)&&(v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)||typeof v==='string'&&v.length<160))results[k]=v;}
+   const liveById=new Map((Array.isArray(current.scenarios)?current.scenarios:[]).filter(s=>s&&id(s.id)).map(s=>[s.id,s]));
+   const currentCaseFrozen=Boolean(saved.caseFrozen||isFrozenEntry(current));
+   const scenarioEntries=saved.list.map(v=>{
+    const savedMeta=saved.scenarioMeta?.get(v.id)||extractScenarioMeta(v,saved.states?.[v.id]||null,{caseFrozen:currentCaseFrozen,frozenSet:saved.frozenScenarios,activeId:current.active});
+    const liveRaw=liveById.get(v.id);
+    const liveMeta=liveRaw?extractScenarioMeta(liveRaw,null,{caseFrozen:currentCaseFrozen,frozenSet:saved.frozenScenarios,activeId:current.active}):null;
+    const frozen=Boolean(savedMeta.frozen||liveMeta?.frozen||currentCaseFrozen||saved.frozenScenarios?.has(v.id));
+    const archived=Boolean(savedMeta.archived||liveMeta?.archived);
+    const read_only=Boolean(frozen||archived||savedMeta.read_only||liveMeta?.read_only);
+    const parent_scenario_id=savedMeta.parent_scenario_id||liveMeta?.parent_scenario_id||null;
+    const variant_kind=savedMeta.variant_kind||liveMeta?.variant_kind||null;
+    const base=Boolean(savedMeta.base||liveMeta?.base);
+    return{
+     id:v.id,
+     name:v.nombre,
+     base,
+     active:v.id===current.active,
+     frozen,
+     read_only,
+     archived,
+     ...(parent_scenario_id?{parent_scenario_id}:{}),
+     ...(variant_kind?{variant_kind}:{})
+    };
+   });
+   const defendedEntry=scenarioEntries.find(e=>e.id===defended)||{id:defended,name:version.nombre,base:false,active:defended===current.active,frozen:isScenarioFrozen(defended,current),read_only:isScenarioFrozen(defended,current),archived:false};
+   const defendedFrozen=Boolean(defendedEntry.frozen||defendedEntry.archived||isScenarioFrozen(defended,current));
+   const defendedEditableVariant=!defendedFrozen&&!defendedEntry.read_only&&(Boolean(defendedEntry.parent_scenario_id)||defendedEntry.variant_kind==='simulated');
    return {case_id:binding.case_id,board_case_id:saved.caseId,revision:saved.revision,scenario_id:defended,scenario_name:version.nombre,
+    base:defendedEntry.base,active:defendedEntry.active,frozen:defendedFrozen,read_only:defendedEntry.read_only,archived:defendedEntry.archived,
+    ...(defendedEntry.parent_scenario_id?{parent_scenario_id:defendedEntry.parent_scenario_id}:{}),
+    ...(defendedEntry.variant_kind?{variant_kind:defendedEntry.variant_kind}:{}),
+    ...(defendedEditableVariant?{simulated:true}:{}),
     confirmed:verified&&!current.busy&&!current.error,pending:!same||!!current.pending,observed_at:new Date().toISOString(),
     fields:keys.map(k=>({id:k,label:String(current.labels?.[k]||k).slice(0,160),min:-Number.MAX_VALUE,max:Number.MAX_VALUE,editable:false,nullable:true,kind:'number'})),
-    inputs:copy(canonical),results,...(saved.volumes[defended]?{volumes:copy(saved.volumes[defended]),capabilities:{volumes:{...saved.volumeCapability,write:saved.volumeCapability.write&&!isScenarioFrozen(defended,current)&&typeof applyVolumes==='function'&&verified&&!current.busy&&!current.error&&!current.pending&&current.active===defended}}}:{}),...(sharedFocus?{focus:sharedFocus}:{}),metadata:{model_type:modelType,model_revision:saved.native?'sheet-observation-v1':'saved-inputs-v1'},
+    inputs:copy(canonical),results,...(saved.volumes[defended]?{volumes:copy(saved.volumes[defended]),capabilities:{volumes:{...saved.volumeCapability,write:saved.volumeCapability.write&&!defendedFrozen&&typeof applyVolumes==='function'&&verified&&!current.busy&&!current.error&&!current.pending&&current.active===defended}}}:{}),...(sharedFocus?{focus:sharedFocus}:{}),metadata:{model_type:modelType,model_revision:saved.native?'sheet-observation-v1':'saved-inputs-v1'},
     version_context:{board_case_id:saved.caseId,defended_scenario_id:defended,viewed_scenario_id:current.active,
-     viewed_scenario_name:viewed?.nombre||'',registration_basis:'saved_array_order',read_only:true,
-     versions:saved.list.map(v=>({id:v.id,name:v.nombre})),...(viewed?{viewed_inputs:copy(observed)}:{})}};
+     viewed_scenario_name:viewed?.nombre||'',registration_basis:'saved_array_order',read_only:!defendedEditableVariant,
+     versions:scenarioEntries,...(viewed?{viewed_inputs:copy(observed)}:{})}};
   }
   function settleAck(ack,proposal,volumes,originalCase,send){
    if(ack?.ok===false&&ack.status==='rejected'){

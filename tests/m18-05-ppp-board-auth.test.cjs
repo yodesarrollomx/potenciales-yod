@@ -1011,3 +1011,60 @@ test('M18-05.8: <script src="ppp-board-auth.js"> presente y cargado antes de los
   assert.ok(mixAuthIdx < mixHtml.indexOf('ppp-volumes-native.js'), 'mixto.html: ppp-board-auth.js antes de ppp-volumes-native.js');
   assert.ok(mixAuthIdx < mixHtml.indexOf('ppp-version-bridge.js'), 'mixto.html: ppp-board-auth.js antes de ppp-version-bridge.js');
 });
+
+test('M18-05.9 (R09-03): ppp-version-bridge.js conserva metadatos de congelamiento y variante hija en snapshot()', () => {
+  const { create } = require('../ppp-version-bridge.js');
+  const nativeVolumes = require('../ppp-volumes-native.js');
+  const cap = { schema: 2, read: true, write: true, max_volumes: 16, fields: nativeVolumes.fields, allocation_modes: ['preserve', 'built_area'], shared_resources: [] };
+  const sampleVol = { schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{ id: 'torre-a', values: Object.fromEntries(nativeVolumes.fields.map(f => [f.id, f.id === 'name' ? 'Torre A' : null])) }] };
+  const scenarios = [
+    { id: 'epdf30sep', nombre: 'EPDF 30 Sep (Oficial)', base: true, frozen: true, read_only: true, archived: false, variant_kind: 'base', inputs: { inPrecioM2: 48500 } },
+    { id: 'epdf30sep-sim-1', nombre: 'Simulación 1', base: false, frozen: false, read_only: false, archived: false, parent_scenario_id: 'epdf30sep', variant_kind: 'simulated', inputs: { inPrecioM2: 49200 } }
+  ];
+  const makeBridge = activeId => {
+    let listener;
+    const sent = [];
+    const parent = { postMessage: m => sent.push(m) };
+    const win = { parent, location: { href: 'https://yodesarrollomx.github.io/potenciales-yod/mixto.html?agent=1', origin: 'https://yodesarrollomx.github.io' }, document: { referrer: 'https://yodesarrollomx.github.io/yod-portal/despacho3d/index.html' }, addEventListener: (_n, f) => { listener = f; }, removeEventListener() {} };
+    const view = { caseId: 'ptmrgilxy0i92x4', scenarios: structuredClone(scenarios), active: activeId };
+    const bridge = create({ modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes, applyVolumes: async () => ({ ok: true }) });
+    bridge.remember({
+      caseId: 'ptmrgilxy0i92x4',
+      revision: 'rev-ruisenor-1',
+      scenarios,
+      active: activeId,
+      native: true,
+      volumesByScenario: { epdf30sep: structuredClone(sampleVol), 'epdf30sep-sim-1': structuredClone(sampleVol) },
+      volumeCapability: cap,
+      frozenScenarios: ['epdf30sep']
+    });
+    listener({ source: parent, origin: win.location.origin, data: { type: 'yod:ppp:hello', version: 1, case_id: 'torre-ruisenor', board_case_id: 'ptmrgilxy0i92x4', nonce: 'n-r09-03', scenario_id: activeId } });
+    return bridge.snapshot();
+  };
+
+  const snapFrozen = makeBridge('epdf30sep');
+  assert.equal(snapFrozen.frozen, true);
+  assert.equal(snapFrozen.read_only, true);
+  assert.equal(snapFrozen.base, true);
+  assert.equal(snapFrozen.active, true);
+  assert.equal(snapFrozen.archived, false);
+  assert.equal(snapFrozen.variant_kind, 'base');
+  assert.equal(snapFrozen.capabilities.volumes.write, false);
+  assert.equal(snapFrozen.version_context.read_only, true);
+  const vFrozen = snapFrozen.version_context.versions.find(v => v.id === 'epdf30sep');
+  const vChildFromFrozen = snapFrozen.version_context.versions.find(v => v.id === 'epdf30sep-sim-1');
+  assert.deepEqual(vFrozen, { id: 'epdf30sep', name: 'EPDF 30 Sep (Oficial)', base: true, active: true, frozen: true, read_only: true, archived: false, variant_kind: 'base' });
+  assert.deepEqual(vChildFromFrozen, { id: 'epdf30sep-sim-1', name: 'Simulación 1', base: false, active: false, frozen: false, read_only: false, archived: false, parent_scenario_id: 'epdf30sep', variant_kind: 'simulated' });
+
+  const snapChild = makeBridge('epdf30sep-sim-1');
+  assert.equal(snapChild.frozen, false);
+  assert.equal(snapChild.read_only, false);
+  assert.equal(snapChild.archived, false);
+  assert.equal(snapChild.base, false);
+  assert.equal(snapChild.active, true);
+  assert.equal(snapChild.parent_scenario_id, 'epdf30sep');
+  assert.equal(snapChild.variant_kind, 'simulated');
+  assert.equal(snapChild.simulated, true);
+  assert.equal(snapChild.capabilities.volumes.write, true);
+  assert.equal(snapChild.version_context.read_only, false);
+});
