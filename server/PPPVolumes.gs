@@ -90,9 +90,29 @@ var PPPVolumes = (function () {
   function createService(host) {
     ['authorize', 'revision', 'readModel', 'readCollection', 'sharedResources', 'writeDrivers', 'validateWrite', 'withLock', 'hash', 'audit', 'protectLedger', 'flush'].forEach(function (key) { if (typeof host[key] !== 'function') fault('missing_host_' + key); });
     function now() { return host.now ? host.now() : new Date().toISOString(); }
+    function isFrozenEntry(entry) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+      if (entry.frozen === true || entry.congelado === true || entry.read_only === true || entry.readOnly === true || entry.archived === true || entry.archivado === true) return true;
+      var status = typeof entry.estado === 'string' ? entry.estado : (typeof entry.status === 'string' ? entry.status : '');
+      return /^(frozen|congelado|read_only|readonly|archived|archivado)$/i.test(status.trim());
+    }
+    function isScenarioFrozen(ctx, scenarioId) {
+      if (!ctx) return false;
+      if (isFrozenEntry(ctx)) return true;
+      if (scenarioId) {
+        if (Array.isArray(ctx.frozen_scenarios) && ctx.frozen_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (Array.isArray(ctx.read_only_scenarios) && ctx.read_only_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (Array.isArray(ctx.archived_scenarios) && ctx.archived_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (ctx.scenario_meta && isFrozenEntry(ctx.scenario_meta[scenarioId])) return true;
+        if (ctx.scenario && (!ctx.scenario.id || ctx.scenario.id === scenarioId) && isFrozenEntry(ctx.scenario)) return true;
+        if (typeof host.isScenarioFrozen === 'function' && host.isScenarioFrozen(ctx, scenarioId) === true) return true;
+      }
+      return false;
+    }
     function context(d, intent) {
       var ctx = host.authorize(d, intent);
       if (!ctx || !ctx.ss || !ctx.actor || ctx.caso_id !== d.caso_id || ctx.type !== 'VERTICAL' || !Array.isArray(ctx.scenarios) || ctx.scenarios.indexOf(d.escenario_id) < 0) fault('access_denied');
+      if ((intent === 'write' || intent === 'install') && isScenarioFrozen(ctx, d.escenario_id)) fault('escenario_congelado');
       if (intent === 'write' && ctx.can_write !== true) fault('access_denied');
       if (intent === 'install' && ctx.can_install !== true) fault('owner_required');
       ctx.scenario_id = d.escenario_id; return ctx;
@@ -202,7 +222,9 @@ var PPPVolumes = (function () {
         if (ids[id] || typeof label !== 'string' || !label || label !== label.trim() || label.length > 160 || /[\x00-\x1f]/.test(label)) fault('invalid_shared_resources');
         ids[id] = true; return { id: id, label: label };
       });
-      model.capabilities.volumes = { schema: 2, read: installed, write: installed && ctx.can_write === true, max_volumes: MAX, fields: fields(), allocation_modes: ['preserve', 'built_area'], shared_resources: resources };
+      var scenarioEntry = Array.isArray(model.escenarios) ? model.escenarios.filter(function (e) { return e && e.id === ctx.scenario_id; })[0] : null;
+      var frozen = isScenarioFrozen(ctx, ctx.scenario_id) || isFrozenEntry(model) || isFrozenEntry(scenarioEntry) || (Array.isArray(model.frozen_scenarios) && model.frozen_scenarios.indexOf(ctx.scenario_id) >= 0) || (Array.isArray(model.read_only_scenarios) && model.read_only_scenarios.indexOf(ctx.scenario_id) >= 0) || (Array.isArray(model.archived_scenarios) && model.archived_scenarios.indexOf(ctx.scenario_id) >= 0);
+      model.capabilities.volumes = { schema: 2, read: installed, write: installed && ctx.can_write === true && !frozen, max_volumes: MAX, fields: fields(), allocation_modes: ['preserve', 'built_area'], shared_resources: resources };
       return model;
     }
     function response(ctx, receipt) {

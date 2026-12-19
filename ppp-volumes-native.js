@@ -84,9 +84,28 @@
   }
   return true;
  }
+ const FROZEN_STATUS_RE=/^(frozen|congelado|read_only|readonly|archived|archivado)$/i;
+ function isFrozenScenario(target){
+  if(!target||typeof target!=='object'||Array.isArray(target))return false;
+  if(target.frozen===true||target.congelado===true||target.read_only===true||target.readOnly===true||target.archived===true||target.archivado===true)return true;
+  const status=typeof target.estado==='string'?target.estado:(typeof target.status==='string'?target.status:'');
+  return FROZEN_STATUS_RE.test(status.trim());
+ }
+ function isFrozenContext(context){
+  if(!context||typeof context!=='object'||Array.isArray(context))return false;
+  if(isFrozenScenario(context)||isFrozenScenario(context.scenario))return true;
+  const sid=context.scenario_id||context.escenario_id||'';
+  if(sid){
+   if(Array.isArray(context.frozen_scenarios)&&context.frozen_scenarios.includes(sid))return true;
+   if(Array.isArray(context.read_only_scenarios)&&context.read_only_scenarios.includes(sid))return true;
+   if(Array.isArray(context.archived_scenarios)&&context.archived_scenarios.includes(sid))return true;
+  }
+  return false;
+ }
  function createAuthorizedNativeVolumeWriter(applyFn,{now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
   if(typeof applyFn!=='function')throw Error('invalid_writer');
   return async req=>{
+   if(!req?.reconcile&&isFrozenContext(req?.context))throw Error('escenario_congelado');
    if(!req?.reconcile&&(req?.write_claim||/^board-/.test(String(req?.request_id||'')))){
     const claim=req.write_claim;
     assertWriteClaimActive(claim,{now,isClaimActive,requireFenceChecker});
@@ -96,6 +115,7 @@
   };
  }
  function request(context,volumes,requestId,{readOnly=false,writeClaim=null,now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
+  if(!readOnly&&isFrozenContext(context))throw Error('escenario_congelado');
   const cap=capability(context?.native_capability);
   if(context?.verified!==true||context.ready!==true||context.model_type!=='vertical'||!identifier(context.case_id)||!identifier(context.scenario_id)||!revision(context.revision)||!identifier(requestId)||!cap?.read||!readOnly&&!cap.write)throw Error('native_volumes_unavailable');
   if(!readOnly&&writeClaim){
@@ -127,5 +147,5 @@
   if(expected!==proof.payload_hash)throw Error('unconfirmed_volume_rejection');
   return {ok:false,status:'rejected',error:'operation_rejected',request_id:payload.request_id,case_id:payload.caso_id,board_case_id:payload.caso_id,scenario_id:payload.escenario_id,base_revision:payload.revision_esperada,prewrite_rejection:JSON.parse(JSON.stringify(proof))};
  }
- return {fields,drivers:drivers.map(f=>f.id),derived:derived.map(f=>f.id),rejectionErrors,stable,capability,collection,project,equal,equalDrivers,assertWriteClaimActive,createAuthorizedNativeVolumeWriter,fenceWriteClaim,isWriteClaimFenced,clearWriteClaimFence,request,receipt,rejection};
+ return {fields,drivers:drivers.map(f=>f.id),derived:derived.map(f=>f.id),rejectionErrors,stable,capability,collection,project,equal,equalDrivers,isFrozenScenario,isFrozenContext,assertWriteClaimActive,createAuthorizedNativeVolumeWriter,fenceWriteClaim,isWriteClaimFenced,clearWriteClaimFence,request,receipt,rejection};
 });

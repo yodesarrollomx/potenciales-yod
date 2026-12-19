@@ -552,6 +552,7 @@
 <script src="ppp-ui.js?v=20261126-arbol-programa-lotes"></script>
 <script src="ppp-cadena.js?v=20261126-arbol-programa-lotes"></script>
 <script src="ppp-case-loader.js?v=20261126-arbol-programa-lotes"></script>
+<script src="ppp-board-auth.js?v=20261126-arbol-programa-lotes"></script>
 <script src="ppp-volumes.js?v=20261126-arbol-programa-lotes"></script>
 <script src="ppp-volumes-native.js?v=20261126-arbol-programa-lotes"></script>
 <script src="ppp-stages.js?v=20261126-arbol-programa-lotes"></script>
@@ -676,12 +677,18 @@
     let nativeCollection=null;
     try{if(sheetModel.volumes_by_scenario?.[escActivo]!==undefined)nativeCollection=window.PPPVolumesNative.collection(sheetModel.volumes_by_scenario[escActivo],cap?.max_volumes||16);}catch{return null;}
     if(!nativeCollection)cap=null;
-    return {verified:true,ready:true,model_type:'vertical',case_id:caso.caso_id,project_name:volumeIdentity.project_name,scenario_id:escActivo,scenario_name:escGet(escActivo).nombre,revision:sheetModel.revision,native_collection:nativeCollection,native_capability:cap,managed_volume_fields:sheetModel.capabilities?.stages?.managed_volume_fields||[]};
+    const activeEsc=escGet(escActivo);
+    const frozen=Boolean(window.PPPVolumesNative.isFrozenScenario?.(activeEsc)||window.PPPVolumesNative.isFrozenScenario?.(sheetModel)||window.PPPVolumesNative.isFrozenScenario?.(caso)||sheetModel.frozen_scenarios?.includes?.(escActivo)||sheetModel.read_only_scenarios?.includes?.(escActivo)||sheetModel.archived_scenarios?.includes?.(escActivo));
+    if(cap&&frozen)cap={...cap,write:false};
+    return {verified:true,ready:true,model_type:'vertical',case_id:caso.caso_id,project_name:volumeIdentity.project_name,scenario_id:escActivo,scenario_name:activeEsc.nombre,revision:sheetModel.revision,native_collection:nativeCollection,native_capability:cap,managed_volume_fields:sheetModel.capabilities?.stages?.managed_volume_fields||[],...(frozen?{frozen:true,read_only:true}:{})};
   }
   function syncVolumes(){if(stageEditor&&!stageOperation)stageEditor.setContext(stageContext());const context=volumeContext();if(context)volumeEditor.setContext(context);else if(volumeIdentity&&clave&&!modoLocal&&(caseSelection?.status==='loading'||sheetBusy||sheetPending))volumeEditor.suspend();else volumeEditor.revoke();}
   async function saveNativeVolumes({context,volumes,request_id,reconcile=false,write_claim=null,isClaimActive=null}){
     const adapter=window.PPPVolumesNative,source=volumeContext();
     if(!source||source.case_id!==context?.case_id||source.scenario_id!==context?.scenario_id||!reconcile&&source.revision!==context?.revision||reconcile&&!source.native_capability?.read)return {ok:false,error:'volumes_unavailable',request_id};
+    const activeScenario=sheetModel?.escenarios?.find?.(e=>e.id===escActivo)||null;
+    const isFrozenTarget=!reconcile&&(adapter.isFrozenContext?.(source)||adapter.isFrozenContext?.(context)||adapter.isFrozenScenario?.(activeScenario)||adapter.isFrozenScenario?.(sheetModel)||adapter.isFrozenScenario?.(caso)||sheetModel?.frozen_scenarios?.includes?.(escActivo)||sheetModel?.read_only_scenarios?.includes?.(escActivo)||sheetModel?.archived_scenarios?.includes?.(escActivo));
+    if(isFrozenTarget)return {ok:false,error:'escenario_congelado',request_id};
     const isAgentWrite=!reconcile&&(!!write_claim||/^board-/.test(String(request_id||'')));
     const claimChecker=typeof isClaimActive==='function'?isClaimActive:(typeof window.YODClaimFenceCheck==='function'?window.YODClaimFenceCheck:null);
     if(isAgentWrite){
@@ -690,7 +697,7 @@
     }
     let payload;
     try{payload=volumeOperation?.payload.request_id===request_id?volumeOperation.payload:reconcile?adapter.request({...source,revision:context.revision},volumes,request_id,{readOnly:true}):adapter.request(source,volumes,request_id,{writeClaim:isAgentWrite?write_claim:null,now:Date.now,isClaimActive:claimChecker,requireFenceChecker:true});}
-    catch(err){return {ok:false,error:['write_claim_expired','write_claim_fenced','write_claim_fence_checker_required','human_approval_unverified'].includes(err?.message)?err.message:'invalid_volumes',request_id};}
+    catch(err){return {ok:false,error:['escenario_congelado','write_claim_expired','write_claim_fenced','write_claim_fence_checker_required','human_approval_unverified'].includes(err?.message)?err.message:'invalid_volumes',request_id};}
     if(payload.caso_id!==context.case_id||payload.escenario_id!==context.scenario_id||payload.revision_esperada!==context.revision||!adapter.equalDrivers(payload.volumes,volumes))throw Error('volume_operation_changed');
     if(volumeOperation&&JSON.stringify(volumeOperation.payload)!==JSON.stringify(payload))throw Error('volume_operation_pending');
     const detached=reconcile===true&&!volumeOperation;
@@ -717,6 +724,9 @@
       if(model?.ok===false&&['write_claim_fenced','write_claim_expired','write_claim_fence_checker_required','human_approval_unverified'].includes(model.error)){
         if(model.error==='write_claim_fenced'&&isAgentWrite)adapter.fenceWriteClaim?.(write_claim);
         volumeOperation=null;return {ok:false,error:model.error,request_id:payload.request_id};
+      }
+      if(model?.ok===false&&['escenario_congelado','read_only','scenario_frozen','scenario_archived'].includes(model.error)){
+        volumeOperation=null;return {ok:false,error:'escenario_congelado',request_id:payload.request_id};
       }
       if(model?.ok===false&&['revision_conflict','conflicto_revision','access_denied','volumes_not_installed','invalid_payload','invalid_collection','invalid_quantity','unsupported_volume_edit'].includes(model.error)){
         volumeOperation=null;return {ok:false,error:['revision_conflict','conflicto_revision'].includes(model.error)?'conflicto_revision':'volumes_unavailable',request_id:payload.request_id};
@@ -763,12 +773,13 @@
     escActivo=window.PPPCaseLoader.selectScenario(m,selected);
     if(!keepInputs)escAplicar(escGet(escActivo));
     state=m.estados[escActivo];render();renderEscenarios();renderComparador();guardarDraft();
-    versionBridge.remember({caseId:caso.caso_id,revision:m.revision,scenarios:m.escenarios,active:m.activo,states:m.estados,native:true,volumesByScenario:m.volumes_by_scenario,volumeCapability:m.capabilities?.volumes});
+    versionBridge.remember({caseId:caso.caso_id,revision:m.revision,scenarios:m.escenarios,active:m.activo,states:m.estados,native:true,volumesByScenario:m.volumes_by_scenario,volumeCapability:m.capabilities?.volumes,frozen:Boolean(window.PPPVolumesNative.isFrozenScenario?.(m)||window.PPPVolumesNative.isFrozenScenario?.(caso)),frozenScenarios:[...(Array.isArray(m.frozen_scenarios)?m.frozen_scenarios:[]),...(Array.isArray(m.read_only_scenarios)?m.read_only_scenarios:[]),...(Array.isArray(m.archived_scenarios)?m.archived_scenarios:[])]});
     sheetStatus(keepInputs?'Cambios pendientes · calculando en Sheets':'Sheets · revisión '+m.revision.slice(0,8)+' · '+new Date(m.actualizado).toLocaleTimeString('es-MX'));return true;
   }
   function queueSheetSync(){
     state=sheetModel.estados[escActivo];
     const canonical=sheetModel.escenarios.find(e=>e.id===escActivo)?.inputs||{};
+    if(isScenarioWriteFrozen(escActivo)){Object.entries(canonical).forEach(([id,value])=>setControl(id,value));sheetPending=null;sheetStatus('Escenario congelado (solo lectura): duplica una variante hija para simular');render();return state;}
     if(volumeOperation||stageOperation){Object.entries(canonical).forEach(([id,value])=>setControl(id,value));sheetStatus(stageOperation?'Comprueba primero el guardado de etapas':'Comprueba primero el guardado de volúmenes');render();return state;}
     const changed=Object.fromEntries(Object.entries(inputValues()).filter(([k,v])=>canonical[k]!==v));
     if(!Object.keys(changed).length){sheetPending=null;sheetFailure=sheetNeedsRefresh;render();renderComparador();if(sheetNeedsRefresh)sheetStatus('Copia de Sheets · verifica conexión antes de editar');return state;}
@@ -777,6 +788,7 @@
   }
   async function flushSheetSync(){
     if(sheetBusy||!sheetPending||!sheetModel||sheetNeedsRefresh||volumeOperation||stageOperation)return;
+    if(isScenarioWriteFrozen(sheetPending.scenario)){sheetPending=null;sheetStatus('Escenario congelado (solo lectura): no se escribió en Sheets');toast('Escenario congelado: duplica una variante hija para simular');return;}
     if(modoLocal){sheetFailure=true;sheetStatus('Sin conexión · cantidades pendientes; resultados anteriores');return;}
     const job=sheetPending;sheetPending=null;sheetBusy=true;
     try{const m=await apiPost({tipo:'sheet-cantidades',caso_id:caso.caso_id,escenario_id:job.scenario,inputs:job.inputs,revision_esperada:sheetModel.revision,request_id:nuevoRequestId()});
@@ -784,6 +796,11 @@
       if(!acceptSheetModel(m,escActivo,!!sheetPending)){sheetPending=sheetPending?{scenario:job.scenario,inputs:{...job.inputs,...sheetPending.inputs}}:job;guardarDraft();}
     }catch(e){sheetPending=sheetPending?{scenario:job.scenario,inputs:{...job.inputs,...sheetPending.inputs}}:job;sheetFailure=true;sheetStatus('Sin conexión · cambios pendientes; resultados anteriores');}
     finally{sheetBusy=false;syncVolumes();if(sheetPending&&!sheetFailure)flushSheetSync();}
+  }
+  function isScenarioWriteFrozen(scenarioId=escActivo){
+    const sc=sheetModel?.escenarios?.find?.(e=>e.id===scenarioId)||(typeof escGet==='function'?escGet(scenarioId):null)||null;
+    const check=o=>window?.PPPVolumesNative?.isFrozenScenario?window.PPPVolumesNative.isFrozenScenario(o):!!(o&&typeof o==='object'&&(o.frozen===true||o.congelado===true||o.read_only===true||o.readOnly===true||o.archived===true||o.archivado===true||/^(frozen|congelado|read_only|readonly|archived|archivado)$/i.test(String(o.estado||o.status||'').trim())));
+    return Boolean(check(sc)||check(sheetModel)||check(caso)||sheetModel?.frozen_scenarios?.includes?.(scenarioId)||sheetModel?.read_only_scenarios?.includes?.(scenarioId)||sheetModel?.archived_scenarios?.includes?.(scenarioId));
   }
   async function reloadSheetModel(){
     if(sheetReading)return sheetReading;
@@ -812,6 +829,7 @@
   }
   async function sheetVersion(action,id,name){
     if(stageOperation){toast('Comprueba primero el guardado de etapas');return;}
+    if(action!=='activar'&&action!=='duplicar'&&isScenarioWriteFrozen(id)){toast('Escenario congelado: duplica una variante hija en lugar de modificar la base');return;}
     if(sheetPending||sheetBusy||sheetFailure||sheetNeedsRefresh||volumeOperation){toast('Verifica conexión y cantidades guardadas antes de modificar versiones');return;}
     sheetBusy=true;
     try{const m=await apiPost({tipo:'sheet-version',accion:action,caso_id:caso.caso_id,escenario_id:id,nombre:name,revision_esperada:sheetModel.revision,request_id:nuevoRequestId()});if(!m.ok){toast('No se cambió la versión: '+m.error);return;}if(acceptSheetModel(m,action==='activar'?id:escActivo))toast('Versión actualizada en Sheets');else toast('No se confirmó la versión; se conserva la anterior');}catch(e){toast('Sin conexión: versión conservada');}finally{sheetBusy=false;syncVolumes();}
