@@ -1,18 +1,19 @@
 {
-  "model_revision": "2026-12-19.m17-07.1",
-  "proposal_id": "CHG-M17-01-PPP-RECEPTOR-20261219",
-  "summary": "M17-01 (Ola 1 certificada R-09 en potenciales-yod): candado fail-closed de escrituras financieras PPP en mixto.html, ppp-agent-bridge.js, ppp-patrimonial-native.js, ppp-version-bridge.js, ppp-volumes-native.js, server/PPPFinancialClaims.gs y server/PPPVolumes.gs con validación de lease y fencing de claim sin E/S previa a escritura GAS (FINAL-04B.1), además de actualización de seguridad cross-spawn 7.1.2 en mcp/package-lock.json (0 vulnerabilidades) y sincronización de referencia del Atlas a yod-portal 447fc85daff3c9be0f52a89b85b1a85f26545952.",
+  "model_revision": "2026-12-19.m18-v2.1",
+  "proposal_id": "CHG-M18-V2-PPP-20261219",
+  "summary": "Meta M18 v2 (PPP · M18-05 + remediación R09-03/R09-R3-04/R09-R3-07): puente fail-closed ppp-board-auth.js (yod:ppp:verify-approval / yod:ppp:fence-claim) integrado en mixto.html y patrimonial.html, guardias de escenarios congelados (epdf30sep) en cliente, puente y server/PPPVolumes.gs con variantes hijas simuladas vía WebAuthn L2, preservación independiente de frozen/read_only/archived en ppp-version-bridge.js y mixto.html, y sincronización de .github/workflows/arquitectura.yml al atlas aprobado 37f38e815089a254941c40d0eb1d61e1d336f389.",
   "components": [
     "SYS-POTENCIALES",
     "GAS-PORTERO",
     "SHEET-PORTERO",
-    "SYS-YOD-MCP",
+    "SYS-DESPACHO-3D",
+    "SVC-AUTON-CLOUD",
     "GAS-PPP2"
   ],
   "tests": [
-    "node --test tests/m17-01-ppp-receptor.test.cjs tests/ppp-agent-bridge.test.cjs tests/ppp-agent-receipts.test.cjs tests/ppp-version-bridge.test.cjs (52/52 PASS)",
-    "Dictamen independiente R-09 R2 (GPT-6.3 Astra Alto): 136/136 PASS en potenciales-yod (ccc514a) confirmando 0 escrituras sin aprobación humana criptográfica ni fencing vigente.",
-    "npm ci --prefix mcp --ignore-scripts --no-fund && npm test --prefix mcp && npm audit --prefix mcp --omit=dev --audit-level=high (33/33 PASS, 0 vulnerabilidades)."
+    "node scripts/versiones.cjs --check",
+    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-05-ppp-board-auth.test.cjs tests/m17-01-ppp-receptor.test.cjs tests/ppp-version-bridge.test.cjs tests/ppp-volumes-native.test.cjs tests/access-gates.cjs tests/accesos-admin-session.test.cjs",
+    "node /home/direccion/worktrees/m18-portal/scripts/verificar-impacto.cjs --model /home/direccion/worktrees/m18-portal/docs/arquitectura/modelo.json --base fa5a736317cd1d0e04a3c548ccb3072a48ef45cb --head HEAD --repo yodesarrollomx/potenciales-yod"
   ],
-  "rollback": "Revertir el PR #173 en yodesarrollomx/potenciales-yod (git revert) restaura c64936f545 sin modificar datos de Google Sheets ni contratos del libro PPP2."
+  "rollback": "Revertir el PR de integración M18 v2 en yodesarrollomx/potenciales-yod (git revert) restaura fa5a736317 sin modificar datos de Google Sheets ni contratos del libro PPP2."
 }
