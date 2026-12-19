@@ -1,5 +1,6 @@
 const test=require('node:test'),assert=require('node:assert/strict');
-const {create,latestRegistered}=require('../ppp-version-bridge.js');
+const {createHash,randomUUID}=require('node:crypto');
+const {create,latestRegistered,canonicalJson,nativeProposalCanonicalPayload}=require('../ppp-version-bridge.js');
 const list=[{id:'older',nombre:'Anterior',inputs:{inArea:10}},{id:'newer',nombre:'Última inscrita',inputs:{inArea:20}}];
 test('native ninth through hundredth versions preserve history and remain observable',()=>{
  const {versions}=require('../ppp-version-bridge.js');
@@ -81,14 +82,20 @@ test('native visible-version navigation never repins the financial defended vers
 });
 
 const nativeVolumes=require('../ppp-volumes-native.js');
+function attachNativeApproval(p){
+ const payload_hash=createHash('sha256').update(canonicalJson(nativeProposalCanonicalPayload(p)),'utf8').digest('hex');
+ const now=Date.now();
+ return {...p,payload_hash,human_approval:{version:2,receipt_id:'hclick-'+randomUUID(),case_id:p.case_id,board_case_id:p.board_case_id,scenario_id:p.scenario_id,proposal_id:p.request_id,action:'ppp_apply_native_volumes',base_version:p.revision,payload_hash,channel:'webauthn_l2',credential_id:'cred-native-p256',challenge_id:'hchal-'+randomUUID(),sign_count:1,issued_at:new Date(now-1000).toISOString(),expires_at:new Date(now+119000).toISOString(),consumed_at:new Date(now-500).toISOString(),nonce:'a'.repeat(32),signature:'b'.repeat(64)}};
+}
 function nativeVolumeSetup(apply){
- let listener;const sent=[],writes=[],parent={postMessage:m=>sent.push(m)},win={parent,location:{href:'https://example.test/potenciales-yod/mixto.html?agent=1',origin:'https://example.test'},document:{referrer:'https://example.test/yod-portal/despacho3d/index.html'},addEventListener:(n,f)=>listener=f,removeEventListener(){}};
+ let listener,waiter=null;const sent=[],writes=[],parent={postMessage:m=>{sent.push(m);if(m.receipt&&waiter){const w=waiter;waiter=null;w(m.receipt);}}},win={parent,location:{href:'https://example.test/potenciales-yod/mixto.html?agent=1',origin:'https://example.test'},document:{referrer:'https://example.test/yod-portal/despacho3d/index.html'},addEventListener:(n,f)=>listener=f,removeEventListener(){}};
  const cap={schema:2,read:true,write:true,max_volumes:16,fields:nativeVolumes.fields,allocation_modes:['preserve','built_area'],shared_resources:[]},original={schema:2,count:1,shared_allocation_mode:'preserve',volumes:[{id:'body-a',values:Object.fromEntries(nativeVolumes.fields.map(f=>[f.id,f.id==='name'?'A':null]))}]},view={caseId:'board-a',scenarios:structuredClone(list),active:'older'},canonical={older:original,newer:structuredClone(original)};
  let bridge;const remember=(revision='rev1')=>bridge.remember({caseId:'board-a',revision,scenarios:list,active:'older',native:true,volumesByScenario:canonical,volumeCapability:cap});
- bridge=create({modelType:'vertical',read:()=>view,win,volumeContract:nativeVolumes,applyVolumes:async request=>{writes.push(structuredClone(request));if(apply)return apply({request,remember,canonical,view,bridge});const full={...request.volumes,volumes:request.volumes.volumes.map(row=>({id:row.id,values:{...original.volumes[0].values,...row.values,units:77}}))};canonical.older=full;remember('rev2');return{ok:true,request_id:request.request_id,case_id:'board-a',scenario_id:'older',base_revision:'rev1',revision:'rev2',native_collection:full,calculated:true};}});
+ bridge=create({modelType:'vertical',read:()=>view,win,volumeContract:nativeVolumes,isClaimActive:()=>true,verifyAuthorization:async req=>({ok:true,authorized:true,write_claimed:true,claim_state:'reserved',claim_expires_at:new Date(Date.now()+30000).toISOString(),claim_id:'wclaim-'+req.execution_id,...req}),applyVolumes:async request=>{writes.push(structuredClone(request));if(apply)return apply({request,remember,canonical,view,bridge});const full={...request.volumes,volumes:request.volumes.volumes.map(row=>({id:row.id,values:{...original.volumes[0].values,...row.values,units:77}}))};canonical.older=full;remember('rev2');return{ok:true,request_id:request.request_id,case_id:'board-a',scenario_id:'older',base_revision:'rev1',revision:'rev2',native_collection:full,calculated:true};}});
  remember();const send=data=>listener({source:parent,origin:win.location.origin,data:{version:1,case_id:'board-a',board_case_id:'board-a',nonce:'native-session',...data}});send({type:'yod:ppp:hello',agent_case_id:'agent-a',scenario_id:'older'});
- const proposal={kind:'native_volumes',request_id:'native-request',case_id:'agent-a',board_case_id:'board-a',scenario_id:'older',revision:'rev1',before_volumes:structuredClone(original),volumes:nativeVolumes.project(original),user_confirmed:true,apply_requested_at:new Date().toISOString(),apply_expires_at:new Date(Date.now()+120000).toISOString()};proposal.volumes.volumes[0].values.residential_levels=17;
- return{bridge,view,sent,writes,canonical,proposal,send,apply:async patch=>{send({type:'yod:ppp:apply',proposal:{...structuredClone(proposal),...patch}});await new Promise(resolve=>setImmediate(resolve));}};
+ const baseProposal={kind:'native_volumes',request_id:'native-request',case_id:'agent-a',board_case_id:'board-a',scenario_id:'older',revision:'rev1',before_volumes:structuredClone(original),volumes:nativeVolumes.project(original),user_confirmed:true,apply_requested_at:new Date().toISOString(),apply_expires_at:new Date(Date.now()+120000).toISOString()};baseProposal.volumes.volumes[0].values.residential_levels=17;
+ const proposal=attachNativeApproval(baseProposal);
+ return{bridge,view,sent,writes,canonical,proposal,send,apply:patch=>new Promise((resolve,reject)=>{const t=setTimeout(()=>{waiter=null;reject(Error('receipt_timeout'));},2000);waiter=()=>{clearTimeout(t);resolve();};send({type:'yod:ppp:apply',proposal:{...structuredClone(proposal),...patch}});})};
 }
 test('native volumes expose canonical readback without unlocking financial fields and require explicit confirmed intent',async()=>{
  const x=nativeVolumeSetup(),before=structuredClone(x.bridge.snapshot());assert.equal(before.volumes.schema,2);assert.equal(before.capabilities.volumes.write,true);assert.equal(before.version_context.read_only,true);assert.ok(before.fields.every(f=>!f.editable));

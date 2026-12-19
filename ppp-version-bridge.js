@@ -4,6 +4,81 @@
  'use strict';
  const id=v=>typeof v==='string'&&/^[A-Za-z0-9_.:-]{1,200}$/.test(v);
  const copy=v=>JSON.parse(JSON.stringify(v));
+ const plainObject=v=>v!==null&&typeof v==='object'&&!Array.isArray(v)&&(Object.getPrototypeOf(v)===Object.prototype||Object.getPrototypeOf(v)===null);
+ const hex=(v,len)=>typeof v==='string'&&v.length===len&&/^[a-f0-9]+$/.test(v);
+ const b64url=v=>typeof v==='string'&&v.length>0&&v.length<=512&&/^[A-Za-z0-9_-]+$/.test(v);
+ const isoTime=v=>typeof v==='string'&&Number.isFinite(Date.parse(v));
+ const HUMAN_RECEIPT_VERSION=2;
+ const HUMAN_CHANNEL='webauthn_l2';
+ const HUMAN_APPROVAL_KEYS=['version','receipt_id','case_id','board_case_id','scenario_id','proposal_id','action','base_version','payload_hash','channel','credential_id','challenge_id','sign_count','issued_at','expires_at','consumed_at','nonce','signature'];
+ const exactKeys=(v,keys)=>plainObject(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(v,k));
+
+ function hasLoneSurrogate(str){
+  if(typeof str!=='string')return false;
+  for(let i=0;i<str.length;i++){
+   const code=str.charCodeAt(i);
+   if(code>=0xD800&&code<=0xDBFF){
+    if(i+1>=str.length)return true;
+    const next=str.charCodeAt(i+1);
+    if(next<0xDC00||next>0xDFFF)return true;
+    i++;
+   }else if(code>=0xDC00&&code<=0xDFFF){
+    return true;
+   }
+  }
+  return false;
+ }
+ const utf16Order=(a,b)=>(a<b?-1:a>b?1:0);
+ function canonicalJson(value){
+  if(value===null)return 'null';
+  const t=typeof value;
+  if(t==='boolean')return value?'true':'false';
+  if(t==='number'){if(!Number.isFinite(value))throw Error('invalid_json_number');return Object.is(value,-0)?'0':JSON.stringify(value);}
+  if(t==='string'){if(hasLoneSurrogate(value))throw Error('invalid_json_unicode');return JSON.stringify(value);}
+  if(Array.isArray(value))return '['+value.map(item=>item===undefined?'null':canonicalJson(item)).join(',')+']';
+  if(plainObject(value)){
+   const keys=Object.keys(value).filter(k=>value[k]!==undefined).sort(utf16Order);
+   for(const k of keys)if(hasLoneSurrogate(k))throw Error('invalid_json_unicode');
+   return '{'+keys.map(k=>JSON.stringify(k)+':'+canonicalJson(value[k])).join(',')+'}';
+  }
+  throw Error('invalid_json_value');
+ }
+ async function sha256Hex(str){
+  if(typeof globalThis.crypto?.subtle?.digest==='function'){
+   const digest=await globalThis.crypto.subtle.digest('SHA-256',new TextEncoder().encode(str));
+   return Array.from(new Uint8Array(digest),b=>b.toString(16).padStart(2,'0')).join('');
+  }
+  if(typeof require==='function')return require('node:crypto').createHash('sha256').update(str,'utf8').digest('hex');
+  throw Error('human_approval_unverified');
+ }
+ function nativeProposalCanonicalPayload(p){
+  return{
+   action:'ppp_apply_native_volumes',
+   base_version:p.base_version||p.base_revision||p.revision,
+   board_case_id:p.board_case_id,
+   case_id:p.case_id,
+   kind:'native_volumes',
+   motivo:p.motivo??'',
+   scenario_id:p.scenario_id,
+   before_volumes:p.before_volumes,
+   volumes:p.volumes
+  };
+ }
+ function validateNativeHumanApproval(proposal,expectedHash,nowMs){
+  const a=proposal?.human_approval;
+  const baseVer=proposal?.base_version||proposal?.base_revision||proposal?.revision||'';
+  if(proposal?.user_confirmed!==true||!exactKeys(a,HUMAN_APPROVAL_KEYS))throw Error('human_presence_proof_required');
+  if(a.version!==HUMAN_RECEIPT_VERSION||a.channel!==HUMAN_CHANNEL)throw Error('human_presence_proof_required');
+  if(!/^hclick-[a-f0-9-]{36}$/.test(a.receipt_id)||!/^hchal-[a-f0-9-]{36}$/.test(a.challenge_id)||!b64url(a.credential_id)||!Number.isInteger(a.sign_count)||a.sign_count<1)throw Error('invalid_human_receipt');
+  if(a.proposal_id!==proposal.request_id||a.case_id!==proposal.case_id||a.board_case_id!==proposal.board_case_id||a.scenario_id!==proposal.scenario_id||a.action!=='ppp_apply_native_volumes'||a.base_version!==baseVer)throw Error('human_receipt_mismatch');
+  if(!hex(a.payload_hash,64)||a.payload_hash!==expectedHash||(proposal.payload_hash&&proposal.payload_hash!==expectedHash))throw Error('payload_hash_mismatch');
+  if(!hex(a.nonce,32)||!hex(a.signature,64)||!isoTime(a.issued_at)||!isoTime(a.expires_at)||!isoTime(a.consumed_at))throw Error('invalid_human_receipt');
+  const issued=Date.parse(a.issued_at),expires=Date.parse(a.expires_at),consumed=Date.parse(a.consumed_at);
+  if(expires-issued!==120000||consumed<issued-5000||consumed>=expires)throw Error('invalid_human_receipt');
+  if(nowMs>=expires)throw Error('human_receipt_expired');
+  return a;
+ }
+
  function versions(value){
   if(!Array.isArray(value)||!value.length||value.length>100)throw Error('invalid_versions');
   const seen=new Set();return value.map(v=>{
@@ -15,11 +90,13 @@
  // Historical boards append new versions and do not record per-version timestamps.
  // Preserve that registration order; never manufacture a date from a label.
  function latestRegistered(value){return versions(value).at(-1).id;}
- function create({modelType,read,win=globalThis.window,volumeContract=null,applyVolumes=null}={}){
+ function create({modelType,read,win=globalThis.window,volumeContract=null,applyVolumes=null,verifyAuthorization=null,now=Date.now,isClaimActive=null,requireFenceChecker=true}={}){
   if(!['macrolotes','vertical','patrimonial'].includes(modelType)||typeof read!=='function')throw Error('invalid_adapter');
   let saved=null,defended=null,binding=null,nonce=null,disposed=false,verified=false,focus=null;
-  const navigationRequests=new Map(),volumeRequests=new Map();let volumeBusy=false;
+  const navigationRequests=new Map(),volumeRequests=new Map(),consumedReceipts=new Map();let volumeBusy=false;
   const navigationTargets=new Set(['plan','terreno','ventas','costos','calendario','volumenes','dArq','dVentas','dCostos','dMacro','dDota','dVolumenes']);
+  const verifier=typeof verifyAuthorization==='function'?verifyAuthorization:(typeof win?.YODBoardVerify==='function'?win.YODBoardVerify:null);
+  const claimChecker=typeof isClaimActive==='function'?isClaimActive:(typeof win?.YODClaimFenceCheck==='function'?win.YODClaimFenceCheck:null);
   function observeFocus(event){
    const card=event?.target?.closest?.('.ppp-card[data-card],.card[data-card]');
    if(card){const title=card.querySelector('.ppp-title,h3,h2')?.textContent?.trim()||card.dataset.card;focus={card:card.dataset.card,title:String(title).slice(0,160),fields:[...card.querySelectorAll('input[id]')].map(n=>n.id).filter(k=>/^in[A-Z]\w*$/.test(k))};}
@@ -31,7 +108,7 @@
   function remember({caseId,revision,scenarios,active,states=null,native=false,volumesByScenario=null,volumeCapability=null}){
    if(!id(caseId)||typeof revision!=='string'||!revision)throw Error('invalid_case');
    const list=versions(scenarios);if(!list.some(v=>v.id===active))throw Error('invalid_active');
-   if(saved?.caseId!==caseId){defended=null;binding=null;nonce=null;focus=null;navigationRequests.clear();volumeRequests.clear();}
+   if(saved?.caseId!==caseId){defended=null;binding=null;nonce=null;focus=null;navigationRequests.clear();volumeRequests.clear();consumedReceipts.clear();}
    const capability=modelType==='vertical'&&native===true?volumeContract?.capability?.(volumeCapability):null,collections={};
    if(capability)for(const v of list)if(volumesByScenario?.[v.id]!==undefined)collections[v.id]=volumeContract.collection(volumesByScenario[v.id],capability.max_volumes);
    saved={caseId,revision,list,active,states:copy(states||{}),native:native===true,volumeCapability:capability,volumes:collections};verified=true;
@@ -50,7 +127,7 @@
    if(current.pending&&current.draftInputs&&typeof current.draftInputs==='object')for(const[k,v]of Object.entries(current.draftInputs))if(keys.includes(k)&&(v===null||typeof v==='number'&&Number.isFinite(v)))observed[k]=v;
    const sharedFocus=focus&&id(focus.card)&&focus.title?{card:focus.card,title:focus.title,fields:focus.fields.filter(k=>keys.includes(k))}:null;
    const results={};if(saved.native){for(const [k,v]of Object.entries(saved.states[defended]||{}))if(/^[a-zA-Z][a-zA-Z0-9_]{0,60}$/.test(k)&&(v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)||typeof v==='string'&&v.length<160))results[k]=v;}
-   return {case_id:binding.case_id,revision:saved.revision,scenario_id:defended,scenario_name:version.nombre,
+   return {case_id:binding.case_id,board_case_id:saved.caseId,revision:saved.revision,scenario_id:defended,scenario_name:version.nombre,
     confirmed:verified&&!current.busy&&!current.error,pending:!same||!!current.pending,observed_at:new Date().toISOString(),
     fields:keys.map(k=>({id:k,label:String(current.labels?.[k]||k).slice(0,160),min:-Number.MAX_VALUE,max:Number.MAX_VALUE,editable:false,nullable:true,kind:'number'})),
     inputs:copy(canonical),results,...(saved.volumes[defended]?{volumes:copy(saved.volumes[defended]),capabilities:{volumes:{...saved.volumeCapability,write:saved.volumeCapability.write&&typeof applyVolumes==='function'&&verified&&!current.busy&&!current.error&&!current.pending&&current.active===defended}}}:{}),...(sharedFocus?{focus:sharedFocus}:{}),metadata:{model_type:modelType,model_revision:saved.native?'sheet-observation-v1':'saved-inputs-v1'},
@@ -58,39 +135,133 @@
      viewed_scenario_name:viewed?.nombre||'',registration_basis:'saved_array_order',read_only:true,
      versions:saved.list.map(v=>({id:v.id,name:v.nombre})),...(viewed?{viewed_inputs:copy(observed)}:{})}};
   }
-  async function applyNativeVolumes(proposal,reconcileOnly=false){
-   reconcileOnly=reconcileOnly||proposal?.reconcile_only===true;
+  function settleAck(ack,proposal,volumes,originalCase,send){
+   if(ack?.ok===false&&ack.status==='rejected'){
+    if(ack.request_id!==proposal.request_id||ack.case_id!==originalCase||ack.board_case_id!==originalCase||ack.scenario_id!==proposal.scenario_id||ack.base_revision!==proposal.revision||!ack.prewrite_rejection)throw Error('sin_confirmacion');
+    const receipt={...ack,case_id:binding.agent_case_id||binding.case_id};volumeRequests.get(proposal.request_id).receipt=copy(receipt);publish();send(receipt);return;
+   }
+   const superseded=ack?.status==='confirmed_superseded',currentRevision=superseded?ack.current_revision:ack?.revision,currentCollection=superseded?ack.current_collection:ack?.native_collection;
+   if(ack?.ok!==true||ack.status!==undefined&&!superseded||ack.request_id!==proposal.request_id||ack.case_id!==originalCase||ack.scenario_id!==proposal.scenario_id||typeof ack.revision!=='string'||saved.revision!==currentRevision||superseded&&ack.revision===currentRevision||!verified||read().caseId!==originalCase||!volumeContract.equalDrivers(ack.native_collection,volumes,saved.volumeCapability.max_volumes)||!volumeContract.equal(saved.volumes[proposal.scenario_id],currentCollection,saved.volumeCapability.max_volumes)||typeof ack.calculated!=='boolean')throw Error('sin_confirmacion');
+   const receipt={...ack,case_id:binding.agent_case_id||binding.case_id,base_revision:proposal.revision};volumeRequests.get(proposal.request_id).receipt=copy(receipt);publish();send(receipt);
+  }
+  function replayCachedReceipt(previous,proposal,send){
+   const receipt=copy(previous.receipt),current=getVerifiedContext();
+   if(receipt.status==='rejected'){send(receipt);return;}
+   if(saved.revision!==receipt.revision){if(!current||!saved.volumes[proposal.scenario_id])throw Error('sin_confirmacion');receipt.status='confirmed_superseded';receipt.current_revision=saved.revision;receipt.current_collection=copy(saved.volumes[proposal.scenario_id]);}
+   send(receipt);
+  }
+  // R2-02: strictly read-only receipt reconciliation route (yod:ppp:volumes-receipt).
+  // NEVER initiates a new write and ALWAYS passes reconcile:true, write_allowed:false.
+  async function reconcileNativeVolumes(proposal){
    const originalNonce=nonce,originalBinding=binding,originalCase=saved?.caseId;
    const send=receipt=>{if(!disposed&&nonce===originalNonce&&binding===originalBinding&&saved?.caseId===originalCase)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,receipt},win.location.origin);};
    if(volumeBusy)return;
    try{
-    if(modelType!=='vertical'||!saved?.native||!saved.volumeCapability?.read||!reconcileOnly&&!saved.volumeCapability.write||typeof applyVolumes!=='function'||proposal?.kind!=='native_volumes'||!id(proposal.request_id)||proposal.case_id!==(binding.agent_case_id||binding.case_id)||proposal.board_case_id!==saved.caseId||proposal.scenario_id!==defended)throw Error('propuesta_invalida');
-    const volumes=volumeContract.collection(proposal.volumes,saved.volumeCapability.max_volumes,true),fingerprint=JSON.stringify([proposal.case_id,proposal.scenario_id,proposal.revision,volumes]),previous=volumeRequests.get(proposal.request_id);
+    if(modelType!=='vertical'||!saved?.native||!saved.volumeCapability?.read||typeof applyVolumes!=='function'||proposal?.kind!=='native_volumes'||!id(proposal.request_id)||proposal.case_id!==(binding.agent_case_id||binding.case_id)||proposal.board_case_id!==saved.caseId||proposal.scenario_id!==defended)throw Error('propuesta_invalida');
+    const volumes=volumeContract.collection(proposal.volumes,saved.volumeCapability.max_volumes,true);
+    const fingerprint=JSON.stringify([proposal.case_id,proposal.scenario_id,proposal.revision,volumes]);
+    const previous=volumeRequests.get(proposal.request_id);
     if(previous&&previous.fingerprint!==fingerprint)throw Error('request_id_reused');
-    if(previous?.receipt){
-     const receipt=copy(previous.receipt),current=getVerifiedContext();
-     if(receipt.status==='rejected'){send(receipt);return;}
-     if(saved.revision!==receipt.revision){if(!current||!saved.volumes[proposal.scenario_id])throw Error('sin_confirmacion');receipt.status='confirmed_superseded';receipt.current_revision=saved.revision;receipt.current_collection=copy(saved.volumes[proposal.scenario_id]);}
-     send(receipt);return;
+    if(previous?.receipt){replayCachedReceipt(previous,proposal,send);return;}
+    const current=read();
+    if(!verified||current.caseId!==saved.caseId||current.active!==proposal.scenario_id||current.busy||current.error)throw Error('sin_confirmacion');
+    if(!previous){
+     if(volumeRequests.size>=40)throw Error('recibos_pendientes');
+     volumeRequests.set(proposal.request_id,{fingerprint,readOnly:true});
     }
-    if(reconcileOnly){const current=read();if(!verified||current.caseId!==saved.caseId||current.active!==proposal.scenario_id||current.busy||current.error)throw Error('sin_confirmacion');}
-    if(!previous&&!reconcileOnly){
-     const context=getVerifiedContext(),requested=Date.parse(proposal.apply_requested_at),expires=Date.parse(proposal.apply_expires_at),now=Date.now();
-     if(!context||context.scenario_id!==defended||proposal.revision!==saved.revision||!volumeContract.equal(proposal.before_volumes,saved.volumes[defended],saved.volumeCapability.max_volumes))throw Error('conflicto_revision');
-     if(proposal.user_confirmed!==true||!Number.isFinite(requested)||!Number.isFinite(expires)||requested>now+5000||expires<=now||expires<=requested||expires-requested>300000)throw Error('confirmation_required');
-     if(volumeRequests.size>=40)throw Error('recibos_pendientes');volumeRequests.set(proposal.request_id,{fingerprint});
-    }
-    if(!previous&&reconcileOnly){if(volumeRequests.size>=40)throw Error('recibos_pendientes');volumeRequests.set(proposal.request_id,{fingerprint,readOnly:true});}
     volumeBusy=true;
-    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,reconcile:reconcileOnly||!!previous});
+    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,reconcile:true,write_allowed:false});
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
-    if(ack?.ok===false&&ack.status==='rejected'){
-     if(ack.request_id!==proposal.request_id||ack.case_id!==originalCase||ack.board_case_id!==originalCase||ack.scenario_id!==proposal.scenario_id||ack.base_revision!==proposal.revision||!ack.prewrite_rejection)throw Error('sin_confirmacion');
-     const receipt={...ack,case_id:binding.agent_case_id||binding.case_id};volumeRequests.get(proposal.request_id).receipt=copy(receipt);publish();send(receipt);return;
+    settleAck(ack,proposal,volumes,originalCase,send);
+   }catch(error){send({ok:false,request_id:proposal?.request_id,error:error.message||'propuesta_invalida'});}
+   finally{volumeBusy=false;}
+  }
+  // R2-02: strictly separated authorized write route (yod:ppp:apply).
+  // Demands WebAuthn L2 human_approval + authoritative server verification + exact revision/destination + single-use receipt BEFORE calling applyVolumes.
+  async function applyNativeVolumes(proposal){
+   const originalNonce=nonce,originalBinding=binding,originalCase=saved?.caseId;
+   const send=receipt=>{if(!disposed&&nonce===originalNonce&&binding===originalBinding&&saved?.caseId===originalCase)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,receipt},win.location.origin);};
+   if(volumeBusy)return;
+   volumeBusy=true;
+   try{
+    if(proposal?.reconcile_only===true)throw Error('propuesta_invalida');
+    if(modelType!=='vertical'||!saved?.native||!saved.volumeCapability?.read||!saved.volumeCapability.write||typeof applyVolumes!=='function'||proposal?.kind!=='native_volumes'||!id(proposal.request_id)||proposal.case_id!==(binding.agent_case_id||binding.case_id)||proposal.board_case_id!==saved.caseId||proposal.scenario_id!==defended)throw Error('propuesta_invalida');
+    const volumes=volumeContract.collection(proposal.volumes,saved.volumeCapability.max_volumes,true);
+    const fingerprint=JSON.stringify([proposal.case_id,proposal.scenario_id,proposal.revision,volumes]);
+    const previous=volumeRequests.get(proposal.request_id);
+    if(previous&&previous.fingerprint!==fingerprint)throw Error('request_id_reused');
+    if(previous?.receipt){replayCachedReceipt(previous,proposal,send);return;}
+    // An uncertain prior attempt on this request_id MUST reconcile read-only, never initiate a blind second write.
+    if(previous){
+     const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,reconcile:true,write_allowed:false});
+     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
+     settleAck(ack,proposal,volumes,originalCase,send);
+     return;
     }
-    const superseded=ack?.status==='confirmed_superseded',currentRevision=superseded?ack.current_revision:ack?.revision,currentCollection=superseded?ack.current_collection:ack?.native_collection;
-    if(ack?.ok!==true||ack.status!==undefined&&!superseded||ack.request_id!==proposal.request_id||ack.case_id!==originalCase||ack.scenario_id!==proposal.scenario_id||typeof ack.revision!=='string'||saved.revision!==currentRevision||superseded&&ack.revision===currentRevision||!verified||read().caseId!==originalCase||!volumeContract.equalDrivers(ack.native_collection,volumes,saved.volumeCapability.max_volumes)||!volumeContract.equal(saved.volumes[proposal.scenario_id],currentCollection,saved.volumeCapability.max_volumes)||typeof ack.calculated!=='boolean')throw Error('sin_confirmacion');
-    const receipt={...ack,case_id:binding.agent_case_id||binding.case_id,base_revision:proposal.revision};volumeRequests.get(proposal.request_id).receipt=copy(receipt);publish();send(receipt);
+
+    // 1. Validate local board context, financial base version (S10), and timing window.
+    const context=getVerifiedContext(),requested=Date.parse(proposal.apply_requested_at),expires=Date.parse(proposal.apply_expires_at),nowMs=now();
+    if(!context||context.scenario_id!==defended||proposal.revision!==saved.revision||!volumeContract.equal(proposal.before_volumes,saved.volumes[defended],saved.volumeCapability.max_volumes))throw Error('conflicto_revision');
+    if(proposal.user_confirmed!==true||!Number.isFinite(requested)||!Number.isFinite(expires)||requested>nowMs+5000||expires<=nowMs||expires<=requested||expires-requested>300000)throw Error('confirmation_required');
+
+    // 2. Validate cryptographic WebAuthn L2 human_approval envelope + RFC 8785 SHA-256 payload_hash.
+    const localHash=await sha256Hex(canonicalJson(nativeProposalCanonicalPayload(proposal)));
+    const approval=validateNativeHumanApproval(proposal,localHash,nowMs);
+    const baseVersion=proposal.base_version||proposal.base_revision||proposal.revision;
+    if(approval.base_version!==saved.revision)throw Error('conflicto_revision');
+
+    // 3. Single-use receipt check BEFORE contacting server or mutating state.
+    if(consumedReceipts.has(approval.receipt_id))throw Error('human_receipt_reused');
+
+    // 4. R3-02: Mandatory authoritative server verification + durable atomic write claim (fail-closed!).
+    if(typeof verifier!=='function')throw Error('human_approval_unverified');
+    const executionId='exec-'+(globalThis.crypto?.randomUUID?globalThis.crypto.randomUUID():String(nowMs)+'-'+Math.random().toString(16).slice(2,10));
+    let auth;
+    try{
+     auth=await verifier({
+      proposal_id:proposal.request_id,
+      receipt_id:approval.receipt_id,
+      case_id:proposal.case_id,
+      board_case_id:saved.caseId,
+      scenario_id:proposal.scenario_id,
+      action:'ppp_apply_native_volumes',
+      base_version:baseVersion,
+      payload_hash:localHash,
+      claim_write:true,
+      execution_id:executionId
+     });
+    }catch(err){throw Error(err?.message||'human_approval_unverified');}
+    // INT-04B + H-02: strict confirmation contract — require write_claimed===true, claim_state==='reserved',
+    // valid & unexpired claim_expires_at (now < expires_at), non-empty claim_id, exact execution_id, and exact target/hash match.
+    if(!auth||auth.ok!==true||auth.authorized!==true||auth.write_claimed!==true||auth.claim_state!=='reserved'||typeof auth.claim_id!=='string'||!auth.claim_id.trim()||auth.execution_id!==executionId||!isoTime(auth.claim_expires_at)||auth.receipt_id!==approval.receipt_id||auth.proposal_id!==proposal.request_id||auth.case_id!==proposal.case_id||auth.board_case_id!==saved.caseId||auth.scenario_id!==proposal.scenario_id||auth.action!=='ppp_apply_native_volumes'||auth.base_version!==baseVersion||auth.payload_hash!==localHash){
+     throw Error(auth?.error==='board_changed'?'conflicto_revision':auth?.error||'human_approval_unverified');
+    }
+    const claimExpiresMs=Date.parse(auth.claim_expires_at);
+    const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:proposal.request_id,proposal_id:proposal.request_id,receipt_id:approval.receipt_id,case_id:proposal.case_id,board_case_id:saved.caseId,scenario_id:proposal.scenario_id,action:'ppp_apply_native_volumes',base_version:baseVersion,payload_hash:localHash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at};
+
+    // 5. Immediate pre-write TOCTOU, H-02 boundary, and H-01B mandatory fencing re-check AFTER await verifier(...) before calling applyVolumes.
+    if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
+    const preWriteNow=now();
+    if(!Number.isFinite(claimExpiresMs)||preWriteNow>=claimExpiresMs)throw Error('write_claim_expired');
+    if(preWriteNow>=Date.parse(approval.expires_at))throw Error('human_receipt_expired');
+    if(globalThis.YODWriteClaimFence?.isFenced?.(writeClaim))throw Error('write_claim_fenced');
+    if(requireFenceChecker!==false&&typeof claimChecker!=='function')throw Error('write_claim_fence_checker_required');
+    if(typeof claimChecker==='function'&&claimChecker(writeClaim)!==true){
+     globalThis.YODWriteClaimFence?.fence?.(writeClaim);
+     throw Error('write_claim_fenced');
+    }
+    const freshContext=getVerifiedContext();
+    if(!freshContext||freshContext.scenario_id!==defended||saved.revision!==baseVersion||!volumeContract.equal(proposal.before_volumes,saved.volumes[defended],saved.volumeCapability.max_volumes))throw Error('conflicto_revision');
+    if(consumedReceipts.has(approval.receipt_id))throw Error('human_receipt_reused');
+    if(volumeRequests.size>=40)throw Error('recibos_pendientes');
+
+    // 6. Atomically record single-use receipt & request intent BEFORE transport write, passing full write_claim envelope to definitive writer.
+    if(typeof volumeContract?.assertWriteClaimActive==='function')volumeContract.assertWriteClaimActive(writeClaim,{now,isClaimActive:claimChecker,requireFenceChecker});
+    consumedReceipts.set(approval.receipt_id,{request_id:proposal.request_id,payload_hash:localHash,fingerprint});
+    volumeRequests.set(proposal.request_id,{fingerprint,receipt_id:approval.receipt_id,claim_id:auth.claim_id,execution_id:executionId});
+    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,proposal_id:proposal.request_id,payload_hash:localHash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,write_claim:copy(writeClaim),reconcile:false,write_allowed:true,human_approval:copy(approval)});
+    if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
+    settleAck(ack,proposal,volumes,originalCase,send);
    }catch(error){send({ok:false,request_id:proposal?.request_id,error:error.message||'propuesta_invalida'});}
    finally{volumeBusy=false;}
   }
@@ -140,15 +311,19 @@
    }
    if(m.nonce!==nonce||m.case_id!==binding?.case_id)return;
    if(m.type==='yod:ppp:navigate'){navigate(m);return;}
-   if(m.type==='yod:ppp:volumes-receipt'){void applyNativeVolumes(m.proposal,true);return;}
+   if(m.type==='yod:ppp:volumes-receipt'){void reconcileNativeVolumes(m.proposal);return;}
    if(m.type==='yod:ppp:read')publish();
    if(m.type==='yod:ppp:apply'){
-    if(m.proposal?.kind==='native_volumes'){void applyNativeVolumes(m.proposal);return;}
+    if(m.proposal?.kind==='native_volumes'){
+     const proposal=m.human_approval&&!m.proposal.human_approval?{...m.proposal,human_approval:m.human_approval}:m.proposal;
+     void applyNativeVolumes(proposal);
+     return;
+    }
     win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,receipt:{ok:false,request_id:m.proposal?.request_id,error:'read_only_model'}},win.location.origin);
    }
   }
   if(permitted){win.addEventListener('message',receive);for(const name of ['click','input','focusin'])win.document.addEventListener?.(name,observeFocus);}
-  return {remember,publish,snapshot,getVerifiedContext,invalidate(){verified=false;publish();},dispose(){disposed=true;saved=null;binding=null;nonce=null;navigationRequests.clear();volumeRequests.clear();if(permitted){win.removeEventListener('message',receive);for(const name of ['click','input','focusin'])win.document.removeEventListener?.(name,observeFocus);}}};
+  return {remember,publish,snapshot,getVerifiedContext,invalidate(){verified=false;publish();},dispose(){disposed=true;saved=null;binding=null;nonce=null;navigationRequests.clear();volumeRequests.clear();consumedReceipts.clear();if(permitted){win.removeEventListener('message',receive);for(const name of ['click','input','focusin'])win.document.removeEventListener?.(name,observeFocus);}}};
  }
- return {create,latestRegistered,versions};
+ return {create,latestRegistered,versions,canonicalJson,nativeProposalCanonicalPayload};
 });
