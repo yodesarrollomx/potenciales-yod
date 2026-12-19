@@ -773,7 +773,17 @@
     escActivo=window.PPPCaseLoader.selectScenario(m,selected);
     if(!keepInputs)escAplicar(escGet(escActivo));
     state=m.estados[escActivo];render();renderEscenarios();renderComparador();guardarDraft();
-    versionBridge.remember({caseId:caso.caso_id,revision:m.revision,scenarios:m.escenarios,active:m.activo,states:m.estados,native:true,volumesByScenario:m.volumes_by_scenario,volumeCapability:m.capabilities?.volumes,frozen:Boolean(window.PPPVolumesNative.isFrozenScenario?.(m)||window.PPPVolumesNative.isFrozenScenario?.(caso)),frozenScenarios:[...(Array.isArray(m.frozen_scenarios)?m.frozen_scenarios:[]),...(Array.isArray(m.read_only_scenarios)?m.read_only_scenarios:[]),...(Array.isArray(m.archived_scenarios)?m.archived_scenarios:[])]});
+    const hasCaseStateFlag=(o,re,keys)=>Boolean(o&&typeof o==='object'&&(keys.some(k=>o[k]===true)||re.test(String(o.estado||o.status||'').trim())));
+    versionBridge.remember({
+      caseId:caso.caso_id,revision:m.revision,scenarios:m.escenarios,active:m.activo,states:m.estados,native:true,
+      volumesByScenario:m.volumes_by_scenario,volumeCapability:m.capabilities?.volumes,
+      frozen:hasCaseStateFlag(m,/^(frozen|congelado)$/i,['frozen','congelado'])||hasCaseStateFlag(caso,/^(frozen|congelado)$/i,['frozen','congelado']),
+      readOnly:hasCaseStateFlag(m,/^(read_only|readonly)$/i,['read_only','readOnly'])||hasCaseStateFlag(caso,/^(read_only|readonly)$/i,['read_only','readOnly']),
+      archived:hasCaseStateFlag(m,/^(archived|archivado)$/i,['archived','archivado'])||hasCaseStateFlag(caso,/^(archived|archivado)$/i,['archived','archivado']),
+      frozenScenarios:Array.isArray(m.frozen_scenarios)?m.frozen_scenarios:[],
+      readOnlyScenarios:Array.isArray(m.read_only_scenarios)?m.read_only_scenarios:[],
+      archivedScenarios:Array.isArray(m.archived_scenarios)?m.archived_scenarios:[]
+    });
     sheetStatus(keepInputs?'Cambios pendientes · calculando en Sheets':'Sheets · revisión '+m.revision.slice(0,8)+' · '+new Date(m.actualizado).toLocaleTimeString('es-MX'));return true;
   }
   function queueSheetSync(){
@@ -1313,7 +1323,12 @@
     // Share the cached canonical model without promoting this device's pending quantities.
     // The refresh/error flags above are set before remember() can publish anything.
     if(sheetModel&&window.PPPCaseLoader.validModel(sheetModel,caso.caso_id)){
-      versionBridge.remember({caseId:caso.caso_id,revision:sheetModel.revision,scenarios:sheetModel.escenarios,active:sheetModel.activo,states:sheetModel.estados,native:true});
+      versionBridge.remember({
+        caseId:caso.caso_id,revision:sheetModel.revision,scenarios:sheetModel.escenarios,active:sheetModel.activo,states:sheetModel.estados,native:true,
+        frozenScenarios:Array.isArray(sheetModel.frozen_scenarios)?sheetModel.frozen_scenarios:[],
+        readOnlyScenarios:Array.isArray(sheetModel.read_only_scenarios)?sheetModel.read_only_scenarios:[],
+        archivedScenarios:Array.isArray(sheetModel.archived_scenarios)?sheetModel.archived_scenarios:[]
+      });
       versionBridge.invalidate();
     }
   }catch(e){}}

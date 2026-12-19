@@ -1068,3 +1068,106 @@ test('M18-05.9 (R09-03): ppp-version-bridge.js conserva metadatos de congelamien
   assert.equal(snapChild.capabilities.volumes.write, true);
   assert.equal(snapChild.version_context.read_only, false);
 });
+
+test('M18-05.10 (R09-R3-04): frozen, read_only y archived se conservan independientes en ppp-version-bridge.js y mixto.html bloqueando escritura en los tres', async () => {
+  const { create } = require('../ppp-version-bridge.js');
+  const nativeVolumes = require('../ppp-volumes-native.js');
+  const cap = { schema: 2, read: true, write: true, max_volumes: 16, fields: nativeVolumes.fields, allocation_modes: ['preserve', 'built_area'], shared_resources: [] };
+  const sampleVol = { schema: 2, count: 1, shared_allocation_mode: 'preserve', volumes: [{ id: 'torre-a', values: Object.fromEntries(nativeVolumes.fields.map(f => [f.id, f.id === 'name' ? 'Torre A' : null])) }] };
+
+  const scenarios = [
+    { id: 'sc-frozen', nombre: 'Base Congelada', base: true, frozen: true, read_only: false, archived: false, variant_kind: 'base', inputs: { inPrecioM2: 48000 } },
+    { id: 'sc-readonly', nombre: 'Simulación Solo Lectura', base: false, frozen: false, read_only: true, archived: false, parent_scenario_id: 'sc-frozen', variant_kind: 'simulated', inputs: { inPrecioM2: 49000 } },
+    { id: 'sc-archived', nombre: 'Histórico Archivado', base: false, frozen: false, read_only: false, archived: true, inputs: { inPrecioM2: 47000 } },
+    { id: 'sc-list-ro', nombre: 'Solo Lectura por Lista', base: false, parent_scenario_id: 'sc-frozen', variant_kind: 'simulated', inputs: { inPrecioM2: 49500 } },
+    { id: 'sc-editable', nombre: 'Variante Editable', base: false, frozen: false, read_only: false, archived: false, parent_scenario_id: 'sc-frozen', variant_kind: 'simulated', inputs: { inPrecioM2: 50000 } }
+  ];
+
+  const runFor = activeId => {
+    let listener;
+    const sent = [];
+    let applyCalls = 0;
+    const parent = { postMessage: m => sent.push(m) };
+    const win = { parent, location: { href: 'https://yodesarrollomx.github.io/potenciales-yod/mixto.html?agent=1', origin: 'https://yodesarrollomx.github.io' }, document: { referrer: 'https://yodesarrollomx.github.io/yod-portal/despacho3d/index.html' }, addEventListener: (_n, f) => { listener = f; }, removeEventListener() {} };
+    const view = { caseId: 'ptmrgilxy0i92x4', scenarios: structuredClone(scenarios), active: activeId };
+    const bridge = create({ modelType: 'vertical', read: () => view, win, volumeContract: nativeVolumes, applyVolumes: async () => { applyCalls++; return { ok: true }; } });
+    bridge.remember({
+      caseId: 'ptmrgilxy0i92x4',
+      revision: 'rev-r3-04',
+      scenarios,
+      active: activeId,
+      native: true,
+      volumesByScenario: Object.fromEntries(scenarios.map(s => [s.id, structuredClone(sampleVol)])),
+      volumeCapability: cap,
+      frozenScenarios: ['sc-frozen'],
+      readOnlyScenarios: ['sc-list-ro'],
+      archivedScenarios: ['sc-archived']
+    });
+    listener({ source: parent, origin: win.location.origin, data: { type: 'yod:ppp:hello', version: 1, case_id: 'torre-ruisenor', board_case_id: 'ptmrgilxy0i92x4', nonce: 'n-r3-04', scenario_id: activeId } });
+    return { snap: bridge.snapshot(), listener, parent, win, sent, getApplyCalls: () => applyCalls };
+  };
+
+  // 1) { frozen: false, read_only: true, archived: false } preserved EXACTLY without mutating frozen -> true
+  const ro = runFor('sc-readonly');
+  assert.equal(ro.snap.frozen, false, 'read_only:true NO debe mutar frozen a true');
+  assert.equal(ro.snap.read_only, true);
+  assert.equal(ro.snap.archived, false);
+  assert.equal(ro.snap.capabilities.volumes.write, false, 'read_only:true debe bloquear escritura de volúmenes');
+  assert.equal(ro.snap.version_context.read_only, true);
+  const vRo = ro.snap.version_context.versions.find(v => v.id === 'sc-readonly');
+  assert.equal(vRo.frozen, false);
+  assert.equal(vRo.read_only, true);
+  assert.equal(vRo.archived, false);
+
+  // Attempt write via yod:ppp:apply -> MUST reject with escenario_congelado and 0 applyVolumes calls
+  ro.listener({
+    source: ro.parent,
+    origin: ro.win.location.origin,
+    data: {
+      type: 'yod:ppp:apply',
+      version: 1,
+      case_id: 'torre-ruisenor',
+      nonce: 'n-r3-04',
+      proposal: { kind: 'native_volumes', request_id: 'req-ro-1', case_id: 'torre-ruisenor', board_case_id: 'ptmrgilxy0i92x4', scenario_id: 'sc-readonly', revision: 'rev-r3-04', volumes: nativeVolumes.project(sampleVol) }
+    }
+  });
+  await new Promise(r => setImmediate(r));
+  assert.equal(ro.sent.at(-1).receipt.ok, false);
+  assert.equal(ro.sent.at(-1).receipt.error, 'escenario_congelado');
+  assert.equal(ro.getApplyCalls(), 0);
+
+  // 2) readOnlyScenarios list keeps frozen=false, read_only=true, archived=false and blocks writes
+  const listRo = runFor('sc-list-ro');
+  assert.equal(listRo.snap.frozen, false);
+  assert.equal(listRo.snap.read_only, true);
+  assert.equal(listRo.snap.archived, false);
+  assert.equal(listRo.snap.capabilities.volumes.write, false);
+
+  // 3) archived:true keeps frozen=false, read_only=false, archived=true and blocks writes
+  const arch = runFor('sc-archived');
+  assert.equal(arch.snap.frozen, false, 'archived:true NO debe mutar frozen a true');
+  assert.equal(arch.snap.read_only, false);
+  assert.equal(arch.snap.archived, true);
+  assert.equal(arch.snap.capabilities.volumes.write, false, 'archived:true debe bloquear escritura');
+
+  // 4) frozen:true keeps frozen=true, read_only=false, archived=false and blocks writes
+  const fr = runFor('sc-frozen');
+  assert.equal(fr.snap.frozen, true);
+  assert.equal(fr.snap.read_only, false);
+  assert.equal(fr.snap.archived, false);
+  assert.equal(fr.snap.capabilities.volumes.write, false);
+
+  // 5) Editable simulated child with all 3 false remains writable
+  const ed = runFor('sc-editable');
+  assert.equal(ed.snap.frozen, false);
+  assert.equal(ed.snap.read_only, false);
+  assert.equal(ed.snap.archived, false);
+  assert.equal(ed.snap.capabilities.volumes.write, true);
+  assert.equal(ed.snap.version_context.read_only, false);
+
+  // 6) Verify mixto.html separates frozenScenarios, readOnlyScenarios and archivedScenarios
+  const mixHtml = fs.readFileSync(path.join(ROOT, 'mixto.html'), 'utf8');
+  assert.match(mixHtml, /frozenScenarios:\s*Array\.isArray\(m\.frozen_scenarios\)/, 'mixto.html pasa frozenScenarios separado');
+  assert.match(mixHtml, /readOnlyScenarios:\s*Array\.isArray\(m\.read_only_scenarios\)/, 'mixto.html pasa readOnlyScenarios separado');
+  assert.match(mixHtml, /archivedScenarios:\s*Array\.isArray\(m\.archived_scenarios\)/, 'mixto.html pasa archivedScenarios separado');
+});

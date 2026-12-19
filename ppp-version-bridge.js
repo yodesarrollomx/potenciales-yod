@@ -12,30 +12,41 @@
  const HUMAN_CHANNEL='webauthn_l2';
  const HUMAN_APPROVAL_KEYS=['version','receipt_id','case_id','board_case_id','scenario_id','proposal_id','action','base_version','payload_hash','channel','credential_id','challenge_id','sign_count','issued_at','expires_at','consumed_at','nonce','signature'];
  const exactKeys=(v,keys)=>plainObject(v)&&Object.keys(v).length===keys.length&&keys.every(k=>Object.prototype.hasOwnProperty.call(v,k));
- const FROZEN_STATUS_RE=/^(frozen|congelado|read_only|readonly|archived|archivado)$/i;
  const FROZEN_EXACT_RE=/^(frozen|congelado)$/i;
  const ARCHIVED_EXACT_RE=/^(archived|archivado)$/i;
  const READONLY_EXACT_RE=/^(read_only|readonly)$/i;
  const SAFE_KIND_RE=/^[A-Za-z0-9_.:-]{1,40}$/;
- function isFrozenEntry(v){
-  if(!v||typeof v!=='object'||Array.isArray(v))return false;
-  if(v.frozen===true||v.congelado===true||v.read_only===true||v.readOnly===true||v.archived===true||v.archivado===true)return true;
+ function statusTokenOf(v){
+  if(!v||typeof v!=='object'||Array.isArray(v))return '';
   const status=typeof v.estado==='string'?v.estado:(typeof v.status==='string'?v.status:'');
-  return FROZEN_STATUS_RE.test(status.trim());
+  return status.trim();
  }
- function extractScenarioMeta(raw,stateEntry=null,{caseFrozen=false,frozenSet=null,activeId=null}={}){
+ function hasFrozenFlag(v){
+  if(!v||typeof v!=='object'||Array.isArray(v))return false;
+  return v.frozen===true||v.congelado===true||FROZEN_EXACT_RE.test(statusTokenOf(v));
+ }
+ function hasArchivedFlag(v){
+  if(!v||typeof v!=='object'||Array.isArray(v))return false;
+  return v.archived===true||v.archivado===true||ARCHIVED_EXACT_RE.test(statusTokenOf(v));
+ }
+ function hasReadOnlyFlag(v){
+  if(!v||typeof v!=='object'||Array.isArray(v))return false;
+  return v.read_only===true||v.readOnly===true||READONLY_EXACT_RE.test(statusTokenOf(v));
+ }
+ function isWriteBlockedEntry(v){
+  return hasFrozenFlag(v)||hasArchivedFlag(v)||hasReadOnlyFlag(v);
+ }
+ function extractScenarioMeta(raw,stateEntry=null,{caseFrozen=false,caseReadOnly=false,caseArchived=false,frozenIds=null,readOnlyIds=null,archivedIds=null,activeId=null}={}){
   const sid=raw?.id;
-  const statusRaw=typeof raw?.estado==='string'?raw.estado:(typeof raw?.status==='string'?raw.status:(typeof stateEntry?.estado==='string'?stateEntry.estado:(typeof stateEntry?.status==='string'?stateEntry.status:'')));
-  const statusTrim=statusRaw.trim();
-  const archived=Boolean(raw?.archived===true||raw?.archivado===true||stateEntry?.archived===true||stateEntry?.archivado===true||ARCHIVED_EXACT_RE.test(statusTrim));
-  const frozen=Boolean(caseFrozen||(sid&&frozenSet?.has(sid))||raw?.frozen===true||raw?.congelado===true||stateEntry?.frozen===true||stateEntry?.congelado===true||FROZEN_EXACT_RE.test(statusTrim));
+  const archived=Boolean(caseArchived||(sid&&archivedIds?.has(sid))||hasArchivedFlag(raw)||hasArchivedFlag(stateEntry));
+  const frozen=Boolean(caseFrozen||(sid&&frozenIds?.has(sid))||hasFrozenFlag(raw)||hasFrozenFlag(stateEntry));
+  const read_only=Boolean(caseReadOnly||(sid&&readOnlyIds?.has(sid))||hasReadOnlyFlag(raw)||hasReadOnlyFlag(stateEntry));
   const parentCandidate=raw?.parent_scenario_id||raw?.parentScenarioId||stateEntry?.parent_scenario_id||stateEntry?.parentScenarioId||null;
   const parent_scenario_id=id(parentCandidate)&&parentCandidate!==sid?parentCandidate:null;
   const kindRaw=raw?.variant_kind||raw?.variantKind||stateEntry?.variant_kind||stateEntry?.variantKind||(raw?.simulated===true||stateEntry?.simulated===true?'simulated':(parent_scenario_id?'simulated':(raw?.base===true||raw?.isBase===true||raw?.esBase===true?'base':null)));
   const variant_kind=typeof kindRaw==='string'&&SAFE_KIND_RE.test(kindRaw.trim())?kindRaw.trim():null;
   const base=Boolean(raw?.base===true||raw?.isBase===true||raw?.esBase===true||variant_kind==='base');
   const active=Boolean(sid&&activeId&&sid===activeId);
-  const read_only=Boolean(frozen||archived||raw?.read_only===true||raw?.readOnly===true||stateEntry?.read_only===true||stateEntry?.readOnly===true||READONLY_EXACT_RE.test(statusTrim));
   return{
    base,
    active,
@@ -139,30 +150,42 @@
   const embedded=win&&win.parent!==win&&new URL(win.location.href).searchParams.get('agent')==='1';
   let permitted=false;
   if(embedded)try{const u=new URL(win.document.referrer);permitted=u.origin===win.location.origin&&/^\/yod-portal\/despacho3d\//.test(u.pathname);}catch{}
-  function isScenarioFrozen(scenarioId,current=null){
-   if(saved?.caseFrozen)return true;
-   if(scenarioId&&saved?.frozenScenarios?.has(scenarioId))return true;
-   if(defended&&saved?.frozenScenarios?.has(defended))return true;
-   if(current&&(isFrozenEntry(current)||isFrozenEntry(current.scenarios?.find?.(s=>s?.id===scenarioId||s?.id===defended))))return true;
+  function isScenarioWriteBlocked(scenarioId,current=null){
+   if(saved?.caseFrozen||saved?.caseReadOnly||saved?.caseArchived)return true;
+   for(const sid of [scenarioId,defended]){
+    if(!sid)continue;
+    if(saved?.frozenIds?.has(sid)||saved?.readOnlyIds?.has(sid)||saved?.archivedIds?.has(sid))return true;
+   }
+   if(current&&(isWriteBlockedEntry(current)||isWriteBlockedEntry(current.scenarios?.find?.(s=>s?.id===scenarioId||s?.id===defended))))return true;
    return false;
   }
-  function remember({caseId,revision,scenarios,active,states=null,native=false,volumesByScenario=null,volumeCapability=null,frozen=false,readOnly=false,read_only=false,archived=false,frozenScenarios=null}){
+  function remember({caseId,revision,scenarios,active,states=null,native=false,volumesByScenario=null,volumeCapability=null,frozen=false,readOnly=false,read_only=false,archived=false,frozenScenarios=null,readOnlyScenarios=null,archivedScenarios=null}){
    if(!id(caseId)||typeof revision!=='string'||!revision)throw Error('invalid_case');
    const list=versions(scenarios);if(!list.some(v=>v.id===active))throw Error('invalid_active');
    if(saved?.caseId!==caseId){defended=null;binding=null;nonce=null;focus=null;navigationRequests.clear();volumeRequests.clear();consumedReceipts.clear();}
    const capability=modelType==='vertical'&&native===true?volumeContract?.capability?.(volumeCapability):null,collections={};
    if(capability)for(const v of list)if(volumesByScenario?.[v.id]!==undefined)collections[v.id]=volumeContract.collection(volumesByScenario[v.id],capability.max_volumes);
-   const frozenSet=new Set();
-   if(Array.isArray(scenarios))for(const sc of scenarios)if(sc&&id(sc.id)&&(isFrozenEntry(sc)||isFrozenEntry(states?.[sc.id])))frozenSet.add(sc.id);
-   if(Array.isArray(frozenScenarios))for(const sid of frozenScenarios)if(id(sid))frozenSet.add(sid);
-   const caseFrozen=Boolean(frozen||readOnly||read_only||archived);
+   const frozenIds=new Set(),readOnlyIds=new Set(),archivedIds=new Set();
+   if(Array.isArray(scenarios))for(const sc of scenarios){
+    if(!sc||!id(sc.id))continue;
+    const st=states?.[sc.id]||null;
+    if(hasFrozenFlag(sc)||hasFrozenFlag(st))frozenIds.add(sc.id);
+    if(hasReadOnlyFlag(sc)||hasReadOnlyFlag(st))readOnlyIds.add(sc.id);
+    if(hasArchivedFlag(sc)||hasArchivedFlag(st))archivedIds.add(sc.id);
+   }
+   if(Array.isArray(frozenScenarios))for(const sid of frozenScenarios)if(id(sid))frozenIds.add(sid);
+   if(Array.isArray(readOnlyScenarios))for(const sid of readOnlyScenarios)if(id(sid))readOnlyIds.add(sid);
+   if(Array.isArray(archivedScenarios))for(const sid of archivedScenarios)if(id(sid))archivedIds.add(sid);
+   const caseFrozen=Boolean(frozen);
+   const caseReadOnly=Boolean(readOnly||read_only);
+   const caseArchived=Boolean(archived);
    const scenarioMeta=new Map();
    if(Array.isArray(scenarios)){
     for(const sc of scenarios){
-     if(sc&&id(sc.id))scenarioMeta.set(sc.id,extractScenarioMeta(sc,states?.[sc.id]||null,{caseFrozen,frozenSet,activeId:active}));
+     if(sc&&id(sc.id))scenarioMeta.set(sc.id,extractScenarioMeta(sc,states?.[sc.id]||null,{caseFrozen,caseReadOnly,caseArchived,frozenIds,readOnlyIds,archivedIds,activeId:active}));
     }
    }
-   saved={caseId,revision,list,active,states:copy(states||{}),native:native===true,volumeCapability:capability,volumes:collections,caseFrozen,frozenScenarios:frozenSet,scenarioMeta};verified=true;
+   saved={caseId,revision,list,active,states:copy(states||{}),native:native===true,volumeCapability:capability,volumes:collections,caseFrozen,caseReadOnly,caseArchived,frozenIds,readOnlyIds,archivedIds,scenarioMeta};verified=true;
    if(!defended)defended=binding?.scenario_id||latestRegistered(list);
    publish();
   }
@@ -179,14 +202,16 @@
    const sharedFocus=focus&&id(focus.card)&&focus.title?{card:focus.card,title:focus.title,fields:focus.fields.filter(k=>keys.includes(k))}:null;
    const results={};if(saved.native){for(const [k,v]of Object.entries(saved.states[defended]||{}))if(/^[a-zA-Z][a-zA-Z0-9_]{0,60}$/.test(k)&&(v===null||typeof v==='boolean'||typeof v==='number'&&Number.isFinite(v)||typeof v==='string'&&v.length<160))results[k]=v;}
    const liveById=new Map((Array.isArray(current.scenarios)?current.scenarios:[]).filter(s=>s&&id(s.id)).map(s=>[s.id,s]));
-   const currentCaseFrozen=Boolean(saved.caseFrozen||isFrozenEntry(current));
+   const currentCaseFrozen=Boolean(saved.caseFrozen||hasFrozenFlag(current));
+   const currentCaseReadOnly=Boolean(saved.caseReadOnly||hasReadOnlyFlag(current));
+   const currentCaseArchived=Boolean(saved.caseArchived||hasArchivedFlag(current));
    const scenarioEntries=saved.list.map(v=>{
-    const savedMeta=saved.scenarioMeta?.get(v.id)||extractScenarioMeta(v,saved.states?.[v.id]||null,{caseFrozen:currentCaseFrozen,frozenSet:saved.frozenScenarios,activeId:current.active});
+    const savedMeta=saved.scenarioMeta?.get(v.id)||extractScenarioMeta(v,saved.states?.[v.id]||null,{caseFrozen:currentCaseFrozen,caseReadOnly:currentCaseReadOnly,caseArchived:currentCaseArchived,frozenIds:saved.frozenIds,readOnlyIds:saved.readOnlyIds,archivedIds:saved.archivedIds,activeId:current.active});
     const liveRaw=liveById.get(v.id);
-    const liveMeta=liveRaw?extractScenarioMeta(liveRaw,null,{caseFrozen:currentCaseFrozen,frozenSet:saved.frozenScenarios,activeId:current.active}):null;
-    const frozen=Boolean(savedMeta.frozen||liveMeta?.frozen||currentCaseFrozen||saved.frozenScenarios?.has(v.id));
-    const archived=Boolean(savedMeta.archived||liveMeta?.archived);
-    const read_only=Boolean(frozen||archived||savedMeta.read_only||liveMeta?.read_only);
+    const liveMeta=liveRaw?extractScenarioMeta(liveRaw,null,{caseFrozen:currentCaseFrozen,caseReadOnly:currentCaseReadOnly,caseArchived:currentCaseArchived,frozenIds:saved.frozenIds,readOnlyIds:saved.readOnlyIds,archivedIds:saved.archivedIds,activeId:current.active}):null;
+    const frozen=Boolean(savedMeta.frozen||liveMeta?.frozen||currentCaseFrozen||saved.frozenIds?.has(v.id));
+    const read_only=Boolean(savedMeta.read_only||liveMeta?.read_only||currentCaseReadOnly||saved.readOnlyIds?.has(v.id));
+    const archived=Boolean(savedMeta.archived||liveMeta?.archived||currentCaseArchived||saved.archivedIds?.has(v.id));
     const parent_scenario_id=savedMeta.parent_scenario_id||liveMeta?.parent_scenario_id||null;
     const variant_kind=savedMeta.variant_kind||liveMeta?.variant_kind||null;
     const base=Boolean(savedMeta.base||liveMeta?.base);
@@ -202,17 +227,17 @@
      ...(variant_kind?{variant_kind}:{})
     };
    });
-   const defendedEntry=scenarioEntries.find(e=>e.id===defended)||{id:defended,name:version.nombre,base:false,active:defended===current.active,frozen:isScenarioFrozen(defended,current),read_only:isScenarioFrozen(defended,current),archived:false};
-   const defendedFrozen=Boolean(defendedEntry.frozen||defendedEntry.archived||isScenarioFrozen(defended,current));
-   const defendedEditableVariant=!defendedFrozen&&!defendedEntry.read_only&&(Boolean(defendedEntry.parent_scenario_id)||defendedEntry.variant_kind==='simulated');
+   const defendedEntry=scenarioEntries.find(e=>e.id===defended)||{id:defended,name:version.nombre,base:false,active:defended===current.active,frozen:currentCaseFrozen,read_only:currentCaseReadOnly,archived:currentCaseArchived};
+   const defendedBlocked=Boolean(defendedEntry.frozen||defendedEntry.read_only||defendedEntry.archived||isScenarioWriteBlocked(defended,current));
+   const defendedEditableVariant=!defendedBlocked&&(Boolean(defendedEntry.parent_scenario_id)||defendedEntry.variant_kind==='simulated');
    return {case_id:binding.case_id,board_case_id:saved.caseId,revision:saved.revision,scenario_id:defended,scenario_name:version.nombre,
-    base:defendedEntry.base,active:defendedEntry.active,frozen:defendedFrozen,read_only:defendedEntry.read_only,archived:defendedEntry.archived,
+    base:defendedEntry.base,active:defendedEntry.active,frozen:defendedEntry.frozen,read_only:defendedEntry.read_only,archived:defendedEntry.archived,
     ...(defendedEntry.parent_scenario_id?{parent_scenario_id:defendedEntry.parent_scenario_id}:{}),
     ...(defendedEntry.variant_kind?{variant_kind:defendedEntry.variant_kind}:{}),
     ...(defendedEditableVariant?{simulated:true}:{}),
     confirmed:verified&&!current.busy&&!current.error,pending:!same||!!current.pending,observed_at:new Date().toISOString(),
     fields:keys.map(k=>({id:k,label:String(current.labels?.[k]||k).slice(0,160),min:-Number.MAX_VALUE,max:Number.MAX_VALUE,editable:false,nullable:true,kind:'number'})),
-    inputs:copy(canonical),results,...(saved.volumes[defended]?{volumes:copy(saved.volumes[defended]),capabilities:{volumes:{...saved.volumeCapability,write:saved.volumeCapability.write&&!defendedFrozen&&typeof applyVolumes==='function'&&verified&&!current.busy&&!current.error&&!current.pending&&current.active===defended}}}:{}),...(sharedFocus?{focus:sharedFocus}:{}),metadata:{model_type:modelType,model_revision:saved.native?'sheet-observation-v1':'saved-inputs-v1'},
+    inputs:copy(canonical),results,...(saved.volumes[defended]?{volumes:copy(saved.volumes[defended]),capabilities:{volumes:{...saved.volumeCapability,write:saved.volumeCapability.write&&!defendedBlocked&&typeof applyVolumes==='function'&&verified&&!current.busy&&!current.error&&!current.pending&&current.active===defended}}}:{}),...(sharedFocus?{focus:sharedFocus}:{}),metadata:{model_type:modelType,model_revision:saved.native?'sheet-observation-v1':'saved-inputs-v1'},
     version_context:{board_case_id:saved.caseId,defended_scenario_id:defended,viewed_scenario_id:current.active,
      viewed_scenario_name:viewed?.nombre||'',registration_basis:'saved_array_order',read_only:!defendedEditableVariant,
      versions:scenarioEntries,...(viewed?{viewed_inputs:copy(observed)}:{})}};
@@ -268,7 +293,7 @@
    try{
     if(proposal?.reconcile_only===true)throw Error('propuesta_invalida');
     if(modelType!=='vertical'||!saved?.native||!saved.volumeCapability?.read||typeof applyVolumes!=='function'||proposal?.kind!=='native_volumes'||!id(proposal.request_id)||proposal.case_id!==(binding.agent_case_id||binding.case_id)||proposal.board_case_id!==saved.caseId||proposal.scenario_id!==defended)throw Error('propuesta_invalida');
-    if(isScenarioFrozen(proposal.scenario_id,read()))throw Error('escenario_congelado');
+    if(isScenarioWriteBlocked(proposal.scenario_id,read()))throw Error('escenario_congelado');
     if(!saved.volumeCapability.write)throw Error('propuesta_invalida');
     const volumes=volumeContract.collection(proposal.volumes,saved.volumeCapability.max_volumes,true);
     const fingerprint=JSON.stringify([proposal.case_id,proposal.scenario_id,proposal.revision,volumes]);
@@ -334,7 +359,7 @@
      globalThis.YODWriteClaimFence?.fence?.(writeClaim);
      throw Error('write_claim_fenced');
     }
-    if(isScenarioFrozen(proposal.scenario_id,read()))throw Error('escenario_congelado');
+    if(isScenarioWriteBlocked(proposal.scenario_id,read()))throw Error('escenario_congelado');
     const freshContext=getVerifiedContext();
     if(!freshContext||freshContext.scenario_id!==defended||saved.revision!==baseVersion||!volumeContract.equal(proposal.before_volumes,saved.volumes[defended],saved.volumeCapability.max_volumes))throw Error('conflicto_revision');
     if(consumedReceipts.has(approval.receipt_id))throw Error('human_receipt_reused');
