@@ -11,7 +11,7 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
 'import {createWorkspace} from "./agent-workspace.mjs";'+
 'const selection={case_id:"synthetic-case",name:"Proyecto de prueba",can_enqueue:true,goals:{ready:true,schema:1},ppp:{case_id:"synthetic-case",url:"'+ORIGIN+'/potenciales-yod/patrimonial.html?open=synthetic-case"}};'+
 'const transport={mintFastSession:async()=>({ok:true,case_id:selection.case_id,token:"A".repeat(40)+"."+"a".repeat(64),endpoint:"'+CLOUD+'",expires_at:Date.now()+600000}),read:async()=>({ok:true,case_id:selection.case_id,source_revision:"test-source-1",context:{identity:{name:selection.name,case_id:selection.case_id},documents:[["source-ppp","PPP registrado",selection.ppp.url,"PPP"]]},state:{updated_at:new Date().toISOString()},conversation:[],jobs:[],events:[]}),readGoals:async()=>({ok:true,schema:1,source_revision:"test-source-1",goals:[]})};'+
-'window.workspace=createWorkspace({container:document.getElementById("host"),getSelection:()=>selection,transport});workspace.open(selection,"ppp");</script></html>';
+'window.workspace=await createWorkspace({container:document.getElementById("host"),getSelection:()=>selection,transport});workspace.open(selection,"ppp");</script></html>';
 (async()=>{for(const [name,engine] of Object.entries({chromium,webkit})){
  if(process.env.PPP_ENGINE&&process.env.PPP_ENGINE!==name)continue;
  const browser=await engine.launch({proxy:CLOSED_PROXY,...(name==='chromium'?{args:['--proxy-bypass-list=<-loopback>'],...(process.env.PPP_CHROMIUM_EXECUTABLE_PATH?{executablePath:process.env.PPP_CHROMIUM_EXECUTABLE_PATH}:{})}:{})});
@@ -22,7 +22,16 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
   // All app and module bytes come from disk. Every other request is fulfilled by
   // one of the two explicit mocks below or aborted; no route calls continue().
   await context.route('**/*',route=>{blockedRequests.push({method:route.request().method(),url:route.request().url()});return route.abort('blockedbyclient');});
-  await context.addInitScript(({book})=>{window.YOD_PORTERO={original:book,respaldo:book};localStorage.setItem('pyod_clave_v1','sy-synthetic-browser-session');sessionStorage.setItem('yod_drawer_seen','1');localStorage.setItem('yod_tema','claro');},{book:BOOK});
+  await context.addInitScript(({book})=>{
+   window.YOD_PORTERO={original:book,respaldo:book};localStorage.setItem('pyod_clave_v1','sy-synthetic-browser-session');sessionStorage.setItem('yod_drawer_seen','1');localStorage.setItem('yod_tema','claro');
+   if(location.pathname.includes('/yod-portal/')){
+    Object.defineProperty(navigator,'credentials',{configurable:true,value:{get:async()=>({id:'credSynthetic1',rawId:new Uint8Array([1,2,3,4]),response:{clientDataJSON:'e30',authenticatorData:'AAAA',signature:'AAAA'}})}});
+   }
+   if(location.pathname.includes('/potenciales-yod/')){
+    window.YODBoardVerify=async req=>({ok:true,authorized:true,write_claimed:true,claim_state:'reserved',claim_id:'wclaim-'+req.proposal_id,execution_id:req.execution_id,claim_expires_at:new Date(Date.now()+29000).toISOString(),receipt_id:req.receipt_id,proposal_id:req.proposal_id,case_id:req.case_id,board_case_id:req.board_case_id,scenario_id:req.scenario_id,action:req.action,base_version:req.base_version,payload_hash:req.payload_hash});
+    window.YODClaimFenceCheck=()=>true;
+   }
+  },{book:BOOK});
   const root=path.resolve(__dirname,'..'),atlas=path.resolve(process.env.YOD_ATLAS_DIR||path.join(root,'../yod-atlas'));
   await context.route(ORIGIN+'/**',async route=>{
    const u=new URL(route.request().url());
@@ -36,7 +45,7 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
    const type=/\.m?js$/.test(file)?'text/javascript':file.endsWith('.css')?'text/css':file.endsWith('.svg')?'image/svg+xml':file.endsWith('.png')?'image/png':'text/html; charset=utf-8';
    return route.fulfill({headers,contentType:type,body:fs.readFileSync(file)});
   });
-  let model=structuredClone(fixture),writes=[],reads=0,resolveCalls=[],fail=true,board=null,proposals=[],historicalMode=false,expectedRequest='board-reload-104',expectedValue=644;const resolved=new Map();
+  let model=structuredClone(fixture),writes=[],reads=0,resolveCalls=[],fail=true,board=null,proposals=[],historicalMode=false,expectedRequest='board-reload-104',expectedValue=644,approvalSeq=0;const resolved=new Map();
   model.escenarios.find(e=>e.id===model.activo).inputs.inTerrenoM2=500;
   await context.route(url=>url.origin===new URL(BOOK).origin&&url.pathname==='/exec',async route=>{
    const req=route.request(),u=new URL(req.url());let out={ok:true};
@@ -60,6 +69,9 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
    const payload=req.postDataJSON();let out;
    if(pathname==='/board/snapshot'){board=payload;out={ok:true,tablero:board};}
    else if(pathname==='/board/state')out={ok:true,tablero:board,proposals};
+   else if(pathname==='/board/human-approval/challenge')out={ok:true,challenge_id:'hchal-11111111-1111-4111-8111-'+String(++approvalSeq).padStart(12,'0'),challenge:'syntheticChallenge1234',rp_id:'yodesarrollomx.github.io',proposal_id:payload.proposal_id,payload_hash:payload.payload_hash};
+   else if(pathname==='/board/human-approval'){const p=proposals.find(x=>x.request_id===payload.proposal_id)||proposals[0];const issued=Date.now();out={ok:true,proposal_id:payload.proposal_id,payload_hash:payload.payload_hash,human_receipt:{version:2,receipt_id:'hclick-22222222-2222-4222-8222-'+String(approvalSeq).padStart(12,'0'),case_id:p.case_id,board_case_id:p.board_case_id||p.case_id,scenario_id:p.scenario_id,actor:'direccion@test',proposal_id:payload.proposal_id,action:'ppp_apply_adjustment',base_version:p.revision,payload_hash:payload.payload_hash,channel:'webauthn_l2',credential_id:payload.webauthn.credential_id,challenge_id:payload.challenge_id,sign_count:approvalSeq,issued_at:new Date(issued).toISOString(),expires_at:new Date(issued+120000).toISOString(),nonce:'a'.repeat(32),signature:'b'.repeat(64)}};}
+   else if(pathname==='/board/apply'){const p=proposals.find(x=>x.request_id===payload.proposal_id)||proposals[0];const r=payload.human_receipt;const human_approval={version:r.version,receipt_id:r.receipt_id,case_id:r.case_id,board_case_id:r.board_case_id,scenario_id:r.scenario_id,proposal_id:r.proposal_id,action:r.action,base_version:r.base_version,payload_hash:r.payload_hash,channel:r.channel,credential_id:r.credential_id,challenge_id:r.challenge_id,sign_count:r.sign_count,issued_at:r.issued_at,expires_at:r.expires_at,consumed_at:new Date(Math.max(Date.parse(r.issued_at),Date.now())).toISOString(),nonce:r.nonce,signature:r.signature};out={ok:true,proposal_id:payload.proposal_id,payload_hash:payload.payload_hash,proposal:{...p,user_confirmed:true,payload_hash:payload.payload_hash,human_approval}};}
    else if(pathname==='/board/resolve'){
     resolveCalls.push(payload);
     if(historicalMode&&payload.request_id.startsWith('board-old-')){
@@ -86,8 +98,9 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
    await page.waitForFunction(()=>document.querySelector('.workspace-ppp-summary')?.textContent.includes('Lectura confirmada'));
    await page.waitForFunction(()=>document.querySelector('.workspace-brief')?.textContent.includes('Sin encargo registrado'));
    assert.equal((await frame.locator('[data-input=inTerrenoM2] strong').textContent()).trim(),'500');
-   proposals=[{request_id:'board-reload-104',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección explícita de prueba',cambios:[{campo:'inTerrenoM2',label:'Terreno',antes:500,valor:644}],apply_requested_at:new Date().toISOString(),apply_expires_at:new Date(Date.now()+120000).toISOString()}];
+   proposals=[{request_id:'board-reload-104',case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Corrección explícita de prueba',cambios:[{campo:'inTerrenoM2',label:'Terreno',antes:500,valor:644}]}];
    await page.getByText('Conexión y variantes',{exact:true}).click();await page.getByRole('button',{name:'Actualizar conexión',exact:true}).click();
+   await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).click();
    await page.getByRole('button',{name:'Comprobar la misma solicitud',exact:true}).waitFor();
    const cached=await page.evaluate(()=>JSON.parse(localStorage.getItem('pyod_patrimonial_native_v1:synthetic-case')));
    assert.equal(cached.job,null);assert.equal(cached.receipts.length,1);assert.equal(writes.length,1);
@@ -122,8 +135,9 @@ const parentHTML='<!doctype html><html lang="es"><meta name="viewport" content="
    console.log('PASS '+name+': eight historical ACK candidates after fresh read; seven previously registered server receipts drain, unknown historical receipt remains, no quantity rewrite. Synthetic history/service.');
    // An unconfirmed historical receipt does not consume another proposal's identity or block the seven free slots.
    expectedRequest='board-next-104';expectedValue=700;
-   proposals=[{request_id:expectedRequest,case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Otro cambio explícito de prueba',cambios:[{campo:'inTerrenoM2',label:'Terreno',antes:644,valor:700}],apply_requested_at:new Date().toISOString(),apply_expires_at:new Date(Date.now()+120000).toISOString()}];
+   proposals=[{request_id:expectedRequest,case_id:model.caso_id,scenario_id:model.activo,revision:model.revision,motivo:'Otro cambio explícito de prueba',cambios:[{campo:'inTerrenoM2',label:'Terreno',antes:644,valor:700}]}];
    await page.getByText('Conexión y variantes',{exact:true}).click();await page.getByRole('button',{name:'Actualizar conexión',exact:true}).click();
+   await page.getByRole('button',{name:'Aplicar en el tablero',exact:true}).click();
    await page.waitForFunction(()=>{const c=JSON.parse(localStorage.getItem('pyod_patrimonial_native_v1:synthetic-case'));return c?.model?.revision==='receipt-revision-104-2'&&c?.receipts?.length===1&&c.receipts[0].request_id==='board-old-7';});
    assert.equal(writes.length,2);assert.deepEqual(writes.map(w=>w.request_id),['board-reload-104','board-next-104']);
    assert.equal(resolved.size,9);assert.deepEqual(errors,[]);
