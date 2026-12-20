@@ -239,6 +239,7 @@
     </div>`;
     document.body.appendChild(dv);
     const $ = id => document.getElementById(id);
+    if (typeof almacenamientoBloqueado !== 'undefined' && almacenamientoBloqueado) mostrarAvisoAlmacenamientoBloqueado($('pgMsg'));
     /* Plan B, escondido: el Portero de respaldo no conoce Google. Si Google
        falla, el enlace por correo evita quedarse afuera. La clave de equipo
        ya no se ofrece. */
@@ -268,7 +269,7 @@
             try {
               const r = await pyodManda({ tipo: 'acceso-google', credential: resp.credential, request_id: (crypto.randomUUID?.() || Date.now() + '') });
               if (r.ok && r.autorizado && r.token) {
-                if (!guardarClaveLocal(r.token)) { mostrarAvisoAlmacenamientoBloqueado($('pgMsg')); return; }
+                if (!guardarClaveLocal(r.token)) { almacenamientoBloqueado = true; mostrarAvisoAlmacenamientoBloqueado($('pgMsg')); return; }
                 try { sessionStorage.removeItem('pyod_rol'); } catch (e) {}
                 $('pgMsg').textContent = '✓ Dentro — cargando…';
                 location.reload();
@@ -287,6 +288,7 @@
     }
   }
   // La sesión se valida en esta carga. Un cache de rol no concede acceso.
+  var almacenamientoBloqueado = false;
   function leerClaveLocal() {
     try { return localStorage.getItem(LSC); } catch (e) { return null; }
   }
@@ -309,6 +311,8 @@
     try {
       const target = destino || (typeof document !== 'undefined' && document.getElementById && (document.getElementById('pgMsg') || document.getElementById('gateErr')));
       if (!target) return;
+      const prev = typeof document !== 'undefined' && document.getElementById && document.getElementById('pyodAbrirAparte');
+      if (prev && typeof prev.remove === 'function') prev.remove();
       target.textContent = 'Tu navegador bloquea guardar la sesión dentro de este marco. ';
       const href = urlSinAgent();
       if (href && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof target.appendChild === 'function') {
@@ -367,13 +371,27 @@
     caja.appendChild(b);
   }
   function ofrecerRecargaTablero() {
-    if (document.getElementById('pyodRecargarTablero')) return;
+    const pg = document.getElementById('porteroGate');
+    const cajaPg = pg && typeof pg.querySelector === 'function' && pg.querySelector('.pg-box');
     const g = document.getElementById('gate') || document.getElementById('mapGate');
-    const caja = (g && g.querySelector('.gate-box, .mg-box')) || document.body;
+    const cajaGate = !cajaPg && g && typeof g.querySelector === 'function' && g.querySelector('.gate-box, .mg-box');
+    if (g && cajaGate) {
+      if (g.classList && typeof g.classList.remove === 'function') g.classList.remove('off');
+      if (g.style) {
+        if (typeof g.style.removeProperty === 'function') g.style.removeProperty('display');
+        else g.style.display = '';
+      }
+      if (typeof g.removeAttribute === 'function') g.removeAttribute('aria-hidden');
+    }
+    if (document.getElementById('pyodRecargarTablero')) return;
+    const caja = cajaPg || cajaGate || document.body;
     if (!caja) return;
     const b = document.createElement('button');
     b.id = 'pyodRecargarTablero'; b.type = 'button';
     b.textContent = 'Recargar tablero';
+    if (caja === document.body && b.style) {
+      b.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:2147483001;padding:12px 16px;border-radius:10px;border:1px solid #d4af37;background:#17140F;color:#F6F3ED;font:600 13.5px system-ui,-apple-system,sans-serif;cursor:pointer;box-shadow:0 12px 32px rgba(0,0,0,.45)';
+    }
     b.onclick = () => location.reload();
     caja.appendChild(b);
   }
@@ -501,6 +519,7 @@
         const claveActual = leerClaveLocal();
         if ((!reemplazar && !claveActual) || (reemplazar && (!claveActual || claveActual === reemplazar))) {
           if (!guardarClaveLocal(d.token)) {
+            almacenamientoBloqueado = true;
             cerrarSync(null);
             mostrarAvisoAlmacenamientoBloqueado();
             return;
@@ -536,6 +555,7 @@
     if (!leerClaveLocal()) {
       if (syncEmbebidaEnCurso) { gatesPendientesTrasSync = true; return; }
       if (!SIN_GATE && !MODO_SUAVE) overlayCorreo();
+      if (almacenamientoBloqueado) mostrarAvisoAlmacenamientoBloqueado();
     }
     // Los gates propios conservan su salida; nunca crear otra ventana por un fallo de red.
     const g = document.getElementById('gate') || document.getElementById('mapGate');

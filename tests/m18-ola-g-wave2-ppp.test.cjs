@@ -223,7 +223,7 @@ test('G6: portero.js expone YODPortero.sincronizarEmbebida y evita bucle de relo
   const sesCode = src.slice(sesStart, sesEnd);
 
   // 3a. Verify overlayCorreo Google callback checks guardarClaveLocal before location.reload()
-  assert.match(src, /if\s*\(!guardarClaveLocal\(r\.token\)\)\s*\{\s*mostrarAvisoAlmacenamientoBloqueado\(\$\('pgMsg'\)\);\s*return;\s*\}/);
+  assert.match(src, /if\s*\(!guardarClaveLocal\(r\.token\)\)\s*\{\s*almacenamientoBloqueado\s*=\s*true;\s*mostrarAvisoAlmacenamientoBloqueado\(\$\('pgMsg'\)\);\s*return;\s*\}/);
 
   // 3b. Verify YODPortero.sincronizarEmbebida requests fresh token from parent & handles concurrent fallback queue
   const posted = [];
@@ -315,6 +315,228 @@ test('G6: portero.js expone YODPortero.sincronizarEmbebida y evita bucle de relo
   assert.doesNotMatch(link.href, /agent=1/);
   assert.equal(link.target, '_blank');
   assert.equal(link.rel, 'noopener noreferrer');
+});
+
+// ============================================================================
+// 3b. Bloqueante 4 [G6]: 3P storage bloqueado con grant ANTES de DOMContentLoaded
+//     persiste el aviso y lo renderiza en #pgMsg cuando overlayCorreo monta #porteroGate
+// ============================================================================
+test('Bloqueante 4 [G6]: 3P storage bloqueado antes de DOMContentLoaded muestra aviso en #pgMsg al montar #porteroGate', () => {
+  const src = read('portero.js');
+  const overlayStart = src.indexOf('  function overlayCorreo() {');
+  const sesEnd = src.indexOf('\n})();', overlayStart);
+  assert.ok(overlayStart > 0 && sesEnd > overlayStart);
+  const code = src.slice(overlayStart, sesEnd);
+
+  const posted = [];
+  const winListeners = new Map();
+  const docListeners = new Map();
+  const nodes = new Map();
+  let reloads = 0;
+
+  function makeNode(id, tag = 'div') {
+    const n = {
+      id, tagName: tag.toUpperCase(), textContent: '', innerHTML: '', href: '', target: '', rel: '', children: [],
+      classList: {set: new Set(), add(...cs) { cs.forEach(c => this.set.add(c)); }, remove(...cs) { cs.forEach(c => this.set.delete(c)); }, contains(c) { return this.set.has(c); }},
+      style: {display: '', cssText: '', setProperty(k, v) { this[k] = v; }, removeProperty(k) { this[k] = ''; }},
+      attrs: new Map(),
+      setAttribute(k, v) { this.attrs.set(k, String(v)); },
+      removeAttribute(k) { this.attrs.delete(k); },
+      remove() { if (this.id) nodes.delete(this.id); },
+      querySelector: () => null,
+      addEventListener() {},
+      appendChild(c) {
+        this.children.push(c);
+        if (c.id) nodes.set(c.id, c);
+        // When #porteroGate is appended, register its inner #pgMsg / #pgPlanB / #pgEnviar / #pgCorreo / #pgGoogle nodes!
+        if (c.id === 'porteroGate') {
+          for (const cid of ['pgMsg', 'pgPlanB', 'pgEnviar', 'pgCorreo', 'pgCorreoBox', 'pgGoogle', 'pgWs']) {
+            if (!nodes.has(cid)) nodes.set(cid, makeNode(cid));
+          }
+        }
+      }
+    };
+    if (id) nodes.set(id, n);
+    return n;
+  }
+
+  const gateErr = makeNode('gateErr');
+  const parentWin = {postMessage(msg, targetOrigin) { posted.push({msg, targetOrigin}); }};
+  const addEventListener = (t, fn) => { if (!winListeners.has(t)) winListeners.set(t, []); winListeners.get(t).push(fn); };
+  const removeEventListener = (t, fn) => { winListeners.set(t, (winListeners.get(t) || []).filter(f => f !== fn)); };
+
+  const ctx = {
+    console, LSC: KEY, GCID: 'PENDIENTE', pagina: 'mixto', SIN_GATE: false, MODO_SUAVE: false,
+    URL, URLSearchParams, crypto: globalThis.crypto,
+    localStorage: {
+      getItem: () => null,
+      setItem: () => { throw new Error('SecurityError'); },
+      removeItem: () => {}
+    },
+    sessionStorage: {
+      getItem: () => null,
+      setItem: () => {},
+      removeItem: () => {}
+    },
+    document: {
+      readyState: 'loading',
+      referrer: PAGES_ORIGIN + '/despacho3d/',
+      head: makeNode('head'),
+      body: makeNode('body'),
+      getElementById: id => nodes.get(id) || null,
+      createElement: tag => makeNode('', tag),
+      addEventListener: (t, fn) => { if (!docListeners.has(t)) docListeners.set(t, []); docListeners.get(t).push(fn); }
+    },
+    window: {parent: parentWin, dispatchEvent() {}, addEventListener, removeEventListener},
+    Event: function(t) { this.type = t; },
+    addEventListener, removeEventListener,
+    setTimeout: () => 1, clearTimeout() {},
+    location: {
+      origin: GHPAGES_ORIGIN,
+      pathname: '/potenciales-yod/mixto.html',
+      search: '?open=caso-1&embed=1&agent=1',
+      href: GHPAGES_ORIGIN + '/potenciales-yod/mixto.html?open=caso-1&embed=1&agent=1',
+      reload: () => { reloads++; }
+    },
+    pyodPide: async () => ({ok: true, rol: 'vista'}),
+    pyodManda: async () => ({ok: false}),
+    pyodUnaALaVez: fn => fn
+  };
+  vm.createContext(ctx);
+  vm.runInContext(code, ctx);
+
+  // 1) Parent sends yod:ppp:session-grant BEFORE DOMContentLoaded!
+  assert.equal(posted.length, 1);
+  const nonce = posted[0].msg.nonce;
+  for (const fn of [...(winListeners.get('message') || [])]) {
+    fn({origin: PAGES_ORIGIN, source: parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: FRESH_TOKEN}});
+  }
+  assert.equal(reloads, 0);
+  assert.equal(nodes.has('porteroGate'), false, 'Todavía no disparó DOMContentLoaded');
+  assert.match(gateErr.textContent, /bloquea guardar la sesión/);
+
+  // 2) Now DOMContentLoaded fires -> engancharGates() -> overlayCorreo() mounts #porteroGate OVER #gateErr
+  for (const fn of [...(docListeners.get('DOMContentLoaded') || [])]) fn();
+  assert.equal(nodes.has('porteroGate'), true, '#porteroGate montado tras DOMContentLoaded');
+  const pgMsg = nodes.get('pgMsg');
+  assert.match(pgMsg.textContent, /bloquea guardar la sesión/, '#pgMsg DEBE mostrar el aviso persistido de almacenamiento bloqueado');
+  const link = pgMsg.children.find(c => c.id === 'pyodAbrirAparte');
+  assert.ok(link, '#pgMsg DEBE incluir enlace Abrir PPP en pestaña aparte ↗');
+  assert.equal(link.href, GHPAGES_ORIGIN + '/potenciales-yod/mixto.html?open=caso-1');
+  assert.doesNotMatch(link.href, /agent=1/);
+});
+
+// ============================================================================
+// 3c. Bloqueante 5 [G6]: ofrecerRecargaTablero revela #gate oculto (.off / display:none)
+//     o flota el botón sobre document.body si no hay contenedor visible
+// ============================================================================
+test('Bloqueante 5 [G6]: ofrecerRecargaTablero quita .off y display:none de #gate oculto al recibir token con sessionStorage bloqueado', () => {
+  const src = read('portero.js');
+  const sesStart = src.indexOf('  // La sesión se valida en esta carga.');
+  const sesEnd = src.indexOf('\n})();', sesStart);
+  const sesCode = src.slice(sesStart, sesEnd);
+
+  function runScenario(withHiddenGate) {
+    const posted = [];
+    const listeners = new Map();
+    const store = new Map([[KEY, VALID_TOKEN]]);
+    const nodes = new Map();
+    let reloads = 0;
+
+    function makeNode(id) {
+      const n = {
+        id, textContent: '', children: [],
+        classList: {set: new Set(), add(...cs) { cs.forEach(c => this.set.add(c)); }, remove(...cs) { cs.forEach(c => this.set.delete(c)); }, contains(c) { return this.set.has(c); }},
+        style: {display: '', cssText: '', setProperty(k, v) { this[k] = v; }, removeProperty(k) { this[k] = ''; }},
+        attrs: new Map(),
+        setAttribute(k, v) { this.attrs.set(k, String(v)); },
+        getAttribute(k) { return this.attrs.has(k) ? this.attrs.get(k) : null; },
+        removeAttribute(k) { this.attrs.delete(k); },
+        remove() { if (this.id) nodes.delete(this.id); },
+        querySelector(sel) { return sel.includes('gate-box') && this._box ? this._box : null; },
+        appendChild(c) { this.children.push(c); if (c.id) nodes.set(c.id, c); }
+      };
+      if (id) nodes.set(id, n);
+      return n;
+    }
+
+    const body = makeNode('body');
+    let gate = null;
+    if (withHiddenGate) {
+      gate = makeNode('gate');
+      gate._box = makeNode('gateBox');
+      gate.classList.add('off');
+      gate.style.setProperty('display', 'none', 'important');
+      gate.setAttribute('aria-hidden', 'true');
+    }
+    const parentWin = {postMessage(msg, targetOrigin) { posted.push({msg, targetOrigin}); }};
+    const addEventListener = (t, fn) => { if (!listeners.has(t)) listeners.set(t, []); listeners.get(t).push(fn); };
+    const removeEventListener = (t, fn) => { listeners.set(t, (listeners.get(t) || []).filter(f => f !== fn)); };
+
+    const ctx = {
+      console, LSC: KEY, pagina: 'mixto', SIN_GATE: false, MODO_SUAVE: false,
+      URL, URLSearchParams, crypto: globalThis.crypto,
+      localStorage: {
+        getItem: k => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => store.set(k, String(v)),
+        removeItem: k => store.delete(k)
+      },
+      sessionStorage: {
+        getItem: () => { throw new Error('SecurityError'); },
+        setItem: () => { throw new Error('SecurityError'); },
+        removeItem: () => { throw new Error('SecurityError'); }
+      },
+      document: {
+        readyState: 'complete',
+        referrer: PAGES_ORIGIN + '/despacho3d/',
+        getElementById: id => nodes.get(id) || null,
+        createElement: () => makeNode(''),
+        body,
+        addEventListener() {}
+      },
+      window: {parent: parentWin, dispatchEvent() {}, addEventListener, removeEventListener},
+      Event: function(t) { this.type = t; },
+      addEventListener, removeEventListener,
+      setTimeout: () => 1, clearTimeout() {},
+      location: {
+        origin: GHPAGES_ORIGIN,
+        pathname: '/potenciales-yod/mixto.html',
+        search: '?open=caso-1&embed=1&agent=1',
+        href: GHPAGES_ORIGIN + '/potenciales-yod/mixto.html?open=caso-1&embed=1&agent=1',
+        reload: () => { reloads++; }
+      },
+      overlayCorreo() {},
+      pyodPide: async () => ({ok: true, rol: 'vista'})
+    };
+    vm.createContext(ctx);
+    vm.runInContext(sesCode, ctx);
+
+    // reabrirGate('clave') triggers sincronizarEmbebida while #gate is hidden (.off / display:none)
+    assert.equal(ctx.window.YODPortero.sincronizarEmbebida(VALID_TOKEN, () => {}), true);
+    const nonce = posted[0].msg.nonce;
+    for (const fn of [...(listeners.get('message') || [])]) {
+      fn({origin: PAGES_ORIGIN, source: parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: FRESH_TOKEN}});
+    }
+    return {gate, body, btn: nodes.get('pyodRecargarTablero'), getReloads: () => reloads};
+  }
+
+  // Case A: #gate exists and was hidden (.off + display:none + aria-hidden=true) -> MUST be revealed!
+  const a = runScenario(true);
+  assert.equal(a.getReloads(), 0);
+  assert.ok(a.btn, 'Debe montar #pyodRecargarTablero');
+  assert.equal(a.gate.classList.contains('off'), false, '#gate debe quitar clase .off para no ocultar el botón');
+  assert.equal(a.gate.style.display, '', '#gate debe limpiar display:none');
+  assert.equal(a.gate.getAttribute('aria-hidden'), null, '#gate debe quitar aria-hidden');
+  assert.ok(a.gate._box.children.includes(a.btn));
+  a.btn.onclick();
+  assert.equal(a.getReloads(), 1);
+
+  // Case B: No #gate/#mapGate -> floats visibly over document.body with fixed high z-index
+  const b = runScenario(false);
+  assert.ok(b.btn);
+  assert.ok(b.body.children.includes(b.btn));
+  assert.match(b.btn.style.cssText, /position:fixed/);
+  assert.match(b.btn.style.cssText, /z-index:2147483001/);
 });
 
 // ============================================================================
