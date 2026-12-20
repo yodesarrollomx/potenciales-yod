@@ -289,21 +289,33 @@
   return flushed;
  }
  const SAFE_APPLY_ERRORS=new Set(['conflicto_revision','recibos_pendientes','campo_invalido','propuesta_invalida','human_presence_proof_required','human_approval_unverified','human_receipt_reused','human_receipt_revoked','human_receipt_expired','human_receipt_mismatch','invalid_human_receipt','payload_hash_mismatch','board_changed','write_already_claimed','write_claim_expired','write_claim_fenced','write_claim_fence_checker_required','voice_credential_cannot_approve','human_approver_not_authorized']);
+ const OFFICIAL_CLOUDFLARE_HOST_ORIGIN='https://yod-portal.pages.dev';
+ function resolveTrustedHostOrigin(win){
+  try{
+   const origin=win?.location?.origin;
+   if(typeof origin!=='string'||!origin||origin==='null')return null;
+   const ref=win?.document?.referrer;
+   if(typeof ref!=='string'||!ref)return null;
+   const u=new URL(ref);
+   if(u.origin===origin&&/^\/yod-portal\/despacho3d\//.test(u.pathname))return origin;
+   if(u.origin===OFFICIAL_CLOUDFLARE_HOST_ORIGIN&&(/^\/despacho3d\//.test(u.pathname)||u.pathname==='/'))return OFFICIAL_CLOUDFLARE_HOST_ORIGIN;
+   return null;
+  }catch{return null;}
+ }
  function mount(store,{win=window,labelFor=id=>id,verifyAuthorization=null,now=Date.now,isClaimActive=null}={}){
   if(win.parent===win||new URL(win.location.href).searchParams.get('agent')!=='1')return{publish(){},dispose(){}};
-  const origin=win.location.origin;
-  let reference;try{reference=new URL(win.document.referrer);}catch{return{publish(){},dispose(){}};}
-  if(reference.origin!==origin||!/^\/yod-portal\/despacho3d\//.test(reference.pathname))return{publish(){},dispose(){}};
+  const hostOrigin=resolveTrustedHostOrigin(win);
+  if(!hostOrigin)return{publish(){},dispose(){}};
   const verifier=typeof verifyAuthorization==='function'?verifyAuthorization:(typeof win.YODBoardVerify==='function'?win.YODBoardVerify:null);
   const claimChecker=typeof isClaimActive==='function'?isClaimActive:(typeof win.YODClaimFenceCheck==='function'?win.YODClaimFenceCheck:null);
   if(verifier&&typeof store.verifyAuthorization!=='function')store.verifyAuthorization=verifier;
   if(claimChecker&&typeof store.isClaimActive!=='function')store.isClaimActive=claimChecker;
   if(typeof now==='function'&&store.now===Date.now)store.now=now;
   let nonce=null,disposed=false,busy=false;
-  function send(payload){if(nonce&&!disposed)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,...payload},origin);}
+  function send(payload){if(nonce&&!disposed)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,...payload},hostOrigin);}
   function publish(replay=true){const value=snapshot(store,labelFor);if(value)send({board:value});if(replay&&!busy)for(const receipt of store.readyReceipts?.()||[])send({receipt:{ok:true,...receipt}});}
   async function receive(e){
-   if(disposed||e.origin!==origin||e.source!==win.parent)return;
+   if(disposed||e.origin!==hostOrigin||e.source!==win.parent)return;
    const m=e.data;if(!m||m.version!==1||m.case_id!==store.id)return;
    if(m.type==='yod:ppp:hello'&&safeId(m.nonce)){nonce=m.nonce;publish();return;}
    if(m.nonce!==nonce||!nonce)return;
