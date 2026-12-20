@@ -1,7 +1,7 @@
 {
   "model_revision": "2026-12-19.m18-v2.1",
   "proposal_id": "CHG-M18-V2-PPP-20261219",
-  "summary": "Meta M18 v2 (PPP · M18-05 + remediación R09-03/R09-R3-04/R09-R3-07): puente fail-closed ppp-board-auth.js (yod:ppp:verify-approval / yod:ppp:fence-claim) integrado en mixto.html y patrimonial.html, guardias de escenarios congelados (epdf30sep) en cliente, puente y server/PPPVolumes.gs con variantes hijas simuladas vía WebAuthn L2, preservación independiente de frozen/read_only/archived en ppp-version-bridge.js y mixto.html, y sincronización de .github/workflows/arquitectura.yml al atlas aprobado 37f38e815089a254941c40d0eb1d61e1d336f389.",
+  "summary": "Ola A M18 v2 (PPP · #1): habilita el host oficial Cloudflare Pages (https://yod-portal.pages.dev) junto a https://yodesarrollomx.github.io en ppp-agent-bridge.js, ppp-version-bridge.js y ppp-board-auth.js manteniendo targetOrigin exacto y rechazo fail-closed a orígenes externos; preserva los guardias de escenarios congelados (epdf30sep) y WebAuthn L2.",
   "components": [
     "SYS-POTENCIALES",
     "GAS-PORTERO",
