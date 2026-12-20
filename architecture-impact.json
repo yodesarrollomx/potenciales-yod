@@ -1,19 +1,17 @@
 {
   "model_revision": "2026-12-19.m18-v2.1",
-  "proposal_id": "CHG-M18-V2-PPP-20261219",
-  "summary": "Ola A M18 v2 (PPP · #1): habilita el host oficial Cloudflare Pages (https://yod-portal.pages.dev) junto a https://yodesarrollomx.github.io en ppp-agent-bridge.js, ppp-version-bridge.js y ppp-board-auth.js manteniendo targetOrigin exacto y rechazo fail-closed a orígenes externos; preserva los guardias de escenarios congelados (epdf30sep) y WebAuthn L2.",
+  "proposal_id": "CHG-ARBOL-PPP-20261123",
+  "summary": "Ola D M18 v2 (PPP · cache-busting puente Cloudflare Pages, complemento operativo de CHG-M18-V2-PPP-20261219): actualiza versiones.json (propia=20261220-m18-pages-bridge) y aplica scripts/versiones.cjs --aplicar para invalidar la caché de ?v=20261126-arbol-programa-lotes en patrimonial.html, mixto.html, macrolotes.html y el resto de vistas sincronizadas por versiones.cjs (130 etiquetas en 14 archivos, incluyendo accesos.html, ppp2.html y arbol-ppp/*.html, razón por la cual declara los 4 propietarios SYS-POTENCIALES, SYS-CONTROL, SYS-ARBOL-PPP y SYS-PPP2 cubiertos por CHG-ARBOL-PPP-20261123 en el atlas aprobado 5305ffa6).",
   "components": [
     "SYS-POTENCIALES",
-    "GAS-PORTERO",
-    "SHEET-PORTERO",
-    "SYS-DESPACHO-3D",
-    "SVC-AUTON-CLOUD",
-    "GAS-PPP2"
+    "SYS-CONTROL",
+    "SYS-ARBOL-PPP",
+    "SYS-PPP2"
   ],
   "tests": [
     "node scripts/versiones.cjs --check",
-    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-05-ppp-board-auth.test.cjs tests/m17-01-ppp-receptor.test.cjs tests/ppp-version-bridge.test.cjs tests/ppp-volumes-native.test.cjs tests/access-gates.cjs tests/accesos-admin-session.test.cjs",
-    "node /home/direccion/worktrees/m18-portal/scripts/verificar-impacto.cjs --model /home/direccion/worktrees/m18-portal/docs/arquitectura/modelo.json --base fa5a736317cd1d0e04a3c548ccb3072a48ef45cb --head HEAD --repo yodesarrollomx/potenciales-yod"
+    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/versiones.test.cjs tests/m18-05-ppp-board-auth.test.cjs tests/ppp-agent-bridge.test.cjs tests/ppp-version-bridge.test.cjs tests/access-gates.cjs tests/accesos-admin-session.test.cjs",
+    "node /home/direccion/worktrees/m18-portal/scripts/verificar-impacto.cjs --model /home/direccion/worktrees/m18-portal/docs/arquitectura/modelo.json --base origin/main --head HEAD --repo yodesarrollomx/potenciales-yod"
   ],
-  "rollback": "Revertir el PR de integración M18 v2 en yodesarrollomx/potenciales-yod (git revert) restaura fa5a736317 sin modificar datos de Google Sheets ni contratos del libro PPP2."
+  "rollback": "Revertir el PR fix/m18-ola-d-ppp-cache-bust en yodesarrollomx/potenciales-yod (git revert) restaura las etiquetas ?v=20261126-arbol-programa-lotes sin modificar datos de Google Sheets ni contratos del libro PPP2."
 }
