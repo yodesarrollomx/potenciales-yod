@@ -267,7 +267,12 @@
             $('pgMsg').textContent = 'Verificando con Google… (puede tardar hasta 30 s)';
             try {
               const r = await pyodManda({ tipo: 'acceso-google', credential: resp.credential, request_id: (crypto.randomUUID?.() || Date.now() + '') });
-              if (r.ok && r.autorizado && r.token) { try { localStorage.setItem(LSC, r.token); } catch (e) {} try { sessionStorage.removeItem('pyod_rol'); } catch (e) {} $('pgMsg').textContent = '✓ Dentro — cargando…'; location.reload(); }
+              if (r.ok && r.autorizado && r.token) {
+                if (!guardarClaveLocal(r.token)) { mostrarAvisoAlmacenamientoBloqueado($('pgMsg')); return; }
+                try { sessionStorage.removeItem('pyod_rol'); } catch (e) {}
+                $('pgMsg').textContent = '✓ Dentro — cargando…';
+                location.reload();
+              }
               else if (r.ok && !r.autorizado) { $('pgMsg').textContent = 'Tu cuenta de Google aún no tiene acceso — pídelo por WhatsApp:'; const ws = $('pgWs'); ws.style.display = 'block'; ws.onclick = () => window.open('https://wa.me/' + (r.whatsapp || '525518331100') + '?text=' + encodeURIComponent('Hola Alejandro, solicito acceso a los boards YOD (' + pagina + ').'), '_blank'); }
               else $('pgMsg').textContent = r.error === 'servidor' ? 'El servidor de acceso no contestó a tiempo — vuelve a tocar «Continuar con Google»' : 'No se pudo con Google: ' + (r.error || 'reintenta');
             } catch (e) { $('pgMsg').textContent = 'Sin conexión — reintenta'; }
@@ -286,7 +291,36 @@
     try { return localStorage.getItem(LSC); } catch (e) { return null; }
   }
   function guardarClaveLocal(v) {
-    try { localStorage.setItem(LSC, v); return true; } catch (e) { return false; }
+    try { localStorage.setItem(LSC, v); return localStorage.getItem(LSC) === String(v); } catch (e) { return false; }
+  }
+  function urlSinAgent() {
+    try {
+      const base = (typeof location !== 'undefined' && location && typeof location.href === 'string' && location.href)
+        ? location.href
+        : (((typeof location !== 'undefined' && location && location.origin) || '') + ((typeof location !== 'undefined' && location && location.pathname) || '') + ((typeof location !== 'undefined' && location && location.search) || ''));
+      if (!base) return '';
+      const u = new URL(base);
+      u.searchParams.delete('agent');
+      u.searchParams.delete('embed');
+      return u.toString();
+    } catch (e) { return ''; }
+  }
+  function mostrarAvisoAlmacenamientoBloqueado(destino) {
+    try {
+      const target = destino || (typeof document !== 'undefined' && document.getElementById && (document.getElementById('pgMsg') || document.getElementById('gateErr')));
+      if (!target) return;
+      target.textContent = 'Tu navegador bloquea guardar la sesión dentro de este marco. ';
+      const href = urlSinAgent();
+      if (href && typeof document !== 'undefined' && typeof document.createElement === 'function' && typeof target.appendChild === 'function') {
+        const a = document.createElement('a');
+        a.id = 'pyodAbrirAparte';
+        a.href = href;
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.textContent = 'Abrir PPP en pestaña aparte ↗';
+        target.appendChild(a);
+      }
+    } catch (e) {}
   }
   let sesionValidada = '';
   let validacionId = 0;
@@ -349,6 +383,7 @@
   const EMB_SYNC_KEY = 'pyod_emb_sync_v1';
   let syncEmbebidaEnCurso = false;
   let gatesPendientesTrasSync = false;
+  const callbacksFalloSync = [];
   function pyodHashCorto(s) {
     let h = 0x811c9dc5;
     const str = String(s || '');
@@ -403,10 +438,13 @@
     return typeof token === 'string' && token.length >= 16 && token.length <= 512 && !/[\s\u0000-\u001f]/.test(token);
   }
   function iniciarSyncEmbebida(opciones) {
-    if (syncEmbebidaEnCurso) return true;
     const opts = opciones || {};
-    const reemplazar = typeof opts.reemplazarRechazado === 'string' && opts.reemplazarRechazado ? opts.reemplazarRechazado : '';
     const alFallar = typeof opts.alFallar === 'function' ? opts.alFallar : null;
+    if (syncEmbebidaEnCurso) {
+      if (alFallar) callbacksFalloSync.push(alFallar);
+      return true;
+    }
+    const reemplazar = typeof opts.reemplazarRechazado === 'string' && opts.reemplazarRechazado ? opts.reemplazarRechazado : '';
     const hostOrigin = resolverOrigenPadreConfiable();
     if (!hostOrigin) return false;
     const actual = leerClaveLocal();
@@ -428,6 +466,7 @@
         else if (window && typeof window.removeEventListener === 'function') window.removeEventListener('message', onMensaje);
       } catch (e) {}
       if (tokenRecibido) {
+        callbacksFalloSync.length = 0;
         const hash = pyodHashCorto(tokenRecibido);
         const antiBucleOk = guardarUltimoHashSync(hash);
         if (antiBucleOk) {
@@ -437,11 +476,15 @@
         ofrecerRecargaTablero();
         return;
       }
+      const extras = callbacksFalloSync.splice(0);
       if (alFallar) {
         alFallar();
       } else if (gatesPendientesTrasSync) {
         gatesPendientesTrasSync = false;
         engancharGates();
+      }
+      for (let i = 0; i < extras.length; i++) {
+        try { extras[i](); } catch (e) {}
       }
     }
     function onMensaje(e) {
@@ -459,6 +502,7 @@
         if ((!reemplazar && !claveActual) || (reemplazar && (!claveActual || claveActual === reemplazar))) {
           if (!guardarClaveLocal(d.token)) {
             cerrarSync(null);
+            mostrarAvisoAlmacenamientoBloqueado();
             return;
           }
           try { sessionStorage.removeItem('pyod_rol'); } catch (err) {}
@@ -479,8 +523,14 @@
     }
     return true;
   }
+  function sincronizarEmbebida(tokenRechazado, alFallar) {
+    return iniciarSyncEmbebida({
+      reemplazarRechazado: typeof tokenRechazado === 'string' ? tokenRechazado : '',
+      alFallar: typeof alFallar === 'function' ? alFallar : null
+    });
+  }
   // Entrar de forma explícita conserva el mismo login de Google.
-  window.YODPortero = { entrar: overlayCorreo, verificar: () => engraneAdmin() };
+  window.YODPortero = { entrar: overlayCorreo, verificar: () => engraneAdmin(), sincronizarEmbebida };
   function engancharGates() {
     if (sesionYaValidada()) { quitarSubGates(sesionValidada); return; }
     if (!leerClaveLocal()) {

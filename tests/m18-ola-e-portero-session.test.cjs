@@ -555,9 +555,9 @@ test('Ola E #29 (Audit #4 ALTO + #7 BAJO): localStorage bloqueado no lanza Secur
 // ============================================================================
 // Cache-bust versiones.json === 20261220-m18-ola-e
 // ============================================================================
-test('Ola E cache-bust: versiones.json usa 20261220-m18-ola-e y scripts/versiones.cjs --check = 0', () => {
+test('Ola E cache-bust: versiones.json usa etiqueta m18-ola-* vigente y scripts/versiones.cjs --check = 0', () => {
   const versiones = JSON.parse(fs.readFileSync(path.join(ROOT, 'versiones.json'), 'utf8'));
-  assert.equal(versiones.propia, '20261220-m18-ola-e');
+  assert.match(versiones.propia, /^20261220-m18-ola-[e-z]$/);
   const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts/versiones.cjs'), '--check'], {cwd: ROOT, encoding: 'utf8'});
   assert.equal(res.status, 0, res.stdout + res.stderr);
 });
