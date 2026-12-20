@@ -1171,3 +1171,92 @@ test('M18-05.10 (R09-R3-04): frozen, read_only y archived se conservan independi
   assert.match(mixHtml, /readOnlyScenarios:\s*Array\.isArray\(m\.read_only_scenarios\)/, 'mixto.html pasa readOnlyScenarios separado');
   assert.match(mixHtml, /archivedScenarios:\s*Array\.isArray\(m\.archived_scenarios\)/, 'mixto.html pasa archivedScenarios separado');
 });
+
+test('M18 Ola A: puente PPP acepta el host oficial Cloudflare Pages (https://yod-portal.pages.dev) y rechaza orígenes ajenos', async () => {
+  const cfOrigin = 'https://yod-portal.pages.dev';
+  const expIso = new Date(Date.parse('2026-12-20T15:00:00.000Z') + 30000).toISOString();
+  const clock = Date.parse('2026-12-20T15:00:00.000Z');
+
+  // 1) ppp-board-auth: acepta https://yod-portal.pages.dev/ (strict-origin-when-cross-origin) y /despacho3d/
+  for (const ref of [cfOrigin + '/', cfOrigin + '/despacho3d/index.html?v=m18']) {
+    const req = makeAuthReq();
+    const postedTargets = [];
+    const env = createFakeWindow({
+      origin: 'https://yodesarrollomx.github.io',
+      referrer: ref,
+      onParentPost(msg, targetOrigin, dispatch) {
+        postedTargets.push(targetOrigin);
+        const reply = makeValidClaimReply(msg.request, expIso);
+        queueMicrotask(() => {
+          dispatch('message', {
+            origin: cfOrigin,
+            source: env.parent,
+            data: { type: 'yod:ppp:verify-approval-result', version: 1, rpc_id: msg.rpc_id, result: reply }
+          });
+        });
+      }
+    });
+    assert.equal(boardAuth.isEmbeddedSafeContext(env.win), true, `Debe aceptar referrer oficial ${ref}`);
+    const auth = boardAuth.createBoardAuth({ win: env.win, now: () => clock, timeoutMs: 500 });
+    const claim = await auth.verifyAuthorization(req);
+    assert.equal(auth.isClaimActive(claim), true);
+    assert.deepEqual(postedTargets, [cfOrigin], 'postMessage debe apuntar al origen exacto de Cloudflare Pages');
+    auth.dispose();
+  }
+
+  // 2) Orígenes no oficiales siguen rechazados (fail-closed)
+  for (const badRef of ['https://evil.pages.dev/', 'https://evil.example/despacho3d/', 'https://yodesarrollomx.github.io/otro/']) {
+    const env = createFakeWindow({ origin: 'https://yodesarrollomx.github.io', referrer: badRef });
+    assert.equal(boardAuth.isEmbeddedSafeContext(env.win), false, `Debe rechazar referrer no autorizado ${badRef}`);
+  }
+
+  // 3) ppp-agent-bridge y ppp-version-bridge también aceptan https://yod-portal.pages.dev/ y responden a cfOrigin
+  const agentBridge = require(path.join(ROOT, 'ppp-agent-bridge.js'));
+  const sentAgent = [];
+  let agentListener = null;
+  const fakeParent = { postMessage(msg, target) { sentAgent.push({ msg, target }); } };
+  const fakeWin = {
+    parent: fakeParent,
+    location: { origin: 'https://yodesarrollomx.github.io', href: 'https://yodesarrollomx.github.io/potenciales-yod/patrimonial.html?agent=1' },
+    document: { referrer: cfOrigin + '/' },
+    addEventListener(t, fn) { if (t === 'message') agentListener = fn; },
+    removeEventListener() {}
+  };
+  const fakeStore = {
+    id: 'caso-cf',
+    verified: true,
+    busy: false,
+    error: '',
+    dirty: () => false,
+    active: () => ({ id: 'base', nombre: 'Base', inputs: { inTerreno: 1000 } }),
+    model: { revision: 'r1', activo: 'base', campos: [], estados: { base: { noi: 1000 } } },
+    readyReceipts: () => []
+  };
+  const mounted = agentBridge.mount(fakeStore, { win: fakeWin });
+  assert.equal(typeof agentListener, 'function');
+  await agentListener({ origin: cfOrigin, source: fakeParent, data: { type: 'yod:ppp:hello', version: 1, case_id: 'caso-cf', nonce: 'n-cf-1' } });
+  assert.ok(sentAgent.length >= 1 && sentAgent[0].target === cfOrigin, 'ppp-agent-bridge debe responder con targetOrigin exacto');
+  mounted.dispose();
+
+  // 4) ppp-version-bridge (mixto.html / Torre Ruiseñor) también acepta https://yod-portal.pages.dev/ y responde a cfOrigin
+  const versionBridge = require(path.join(ROOT, 'ppp-version-bridge.js'));
+  const sentVer = [];
+  let verListener = null;
+  const verParent = { postMessage(msg, target) { sentVer.push({ msg, target }); } };
+  const verWin = {
+    parent: verParent,
+    location: { origin: 'https://yodesarrollomx.github.io', href: 'https://yodesarrollomx.github.io/potenciales-yod/mixto.html?agent=1' },
+    document: { referrer: cfOrigin + '/' },
+    addEventListener(t, fn) { if (t === 'message') verListener = fn; },
+    removeEventListener() {}
+  };
+  const vb = versionBridge.create({
+    win: verWin,
+    modelType: 'vertical',
+    read: () => ({ caseId: 'caso-cf-v', active: 'base', busy: false, error: '', pending: false, scenarios: [{ id: 'base', nombre: 'Base', inputs: {} }] })
+  });
+  vb.remember({ caseId: 'caso-cf-v', revision: 'rv1', active: 'base', scenarios: [{ id: 'base', nombre: 'Base', inputs: {} }], native: true });
+  verListener({ origin: cfOrigin, source: verParent, data: { type: 'yod:ppp:hello', version: 1, case_id: 'caso-cf-v', board_case_id: 'caso-cf-v', nonce: 'n-cf-v1' } });
+  assert.ok(sentVer.length >= 1 && sentVer[0].target === cfOrigin, 'ppp-version-bridge debe responder con targetOrigin exacto');
+  vb.dispose();
+});

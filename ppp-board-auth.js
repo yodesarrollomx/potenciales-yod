@@ -10,6 +10,8 @@
   const PROTOCOL_VERSION = 1;
   const DEFAULT_TIMEOUT_MS = 15000;
   const SAFE_REFERRER_RE = /^\/yod-portal\/despacho3d\//;
+  const OFFICIAL_CLOUDFLARE_HOST_ORIGIN = 'https://yod-portal.pages.dev';
+  const SAFE_CF_REFERRER_RE = /^\/(?:despacho3d\/.*)?$/;
 
   const plainObj = v => v !== null && typeof v === 'object' && !Array.isArray(v) && Object.prototype.toString.call(v) === '[object Object]';
   const safeId = v => typeof v === 'string' && /^[A-Za-z0-9_.:-]{1,256}$/.test(v);
@@ -45,20 +47,28 @@
     return globalThis.YODWriteClaimFence;
   }
 
-  function isEmbeddedSafeContext(win) {
+  function resolveTrustedHostOrigin(win) {
     try {
-      if (!win || typeof win !== 'object') return false;
-      if (!win.parent || win.parent === win || typeof win.parent.postMessage !== 'function') return false;
-      if (typeof win.addEventListener !== 'function') return false;
+      if (!win || typeof win !== 'object') return null;
+      if (!win.parent || win.parent === win || typeof win.parent.postMessage !== 'function') return null;
+      if (typeof win.addEventListener !== 'function') return null;
       const origin = win.location?.origin;
-      if (typeof origin !== 'string' || !origin || origin === 'null') return false;
+      if (typeof origin !== 'string' || !origin || origin === 'null') return null;
       const referrer = win.document?.referrer;
-      if (typeof referrer !== 'string' || !referrer) return false;
+      if (typeof referrer !== 'string' || !referrer) return null;
       const refUrl = new URL(referrer);
-      return refUrl.origin === origin && SAFE_REFERRER_RE.test(refUrl.pathname);
+      if (refUrl.origin === origin && SAFE_REFERRER_RE.test(refUrl.pathname)) return origin;
+      if (refUrl.origin === OFFICIAL_CLOUDFLARE_HOST_ORIGIN && SAFE_CF_REFERRER_RE.test(refUrl.pathname)) {
+        return OFFICIAL_CLOUDFLARE_HOST_ORIGIN;
+      }
+      return null;
     } catch {
-      return false;
+      return null;
     }
+  }
+
+  function isEmbeddedSafeContext(win) {
+    return resolveTrustedHostOrigin(win) !== null;
   }
 
   function validateAuthRequest(req) {
@@ -230,8 +240,9 @@
     }
 
     function onMessage(event) {
-      if (disposed || !isEmbeddedSafeContext(win)) return;
-      if (!event || event.origin !== win.location.origin || event.source !== win.parent) return;
+      const hostOrigin = resolveTrustedHostOrigin(win);
+      if (disposed || !hostOrigin) return;
+      if (!event || event.origin !== hostOrigin || event.source !== win.parent) return;
       const data = event.data;
       if (!data || typeof data !== 'object' || data.version !== PROTOCOL_VERSION) return;
 
@@ -279,7 +290,8 @@
     }
 
     async function verifyAuthorization(req) {
-      if (disposed || !isEmbeddedSafeContext(win)) {
+      const hostOrigin = resolveTrustedHostOrigin(win);
+      if (disposed || !hostOrigin) {
         throw Error('human_approval_unverified');
       }
       const cleanReq = validateAuthRequest(req);
@@ -306,7 +318,7 @@
             case_id: targetCaseId,
             board_case_id: targetCaseId,
             request: cleanReq
-          }, win.location.origin);
+          }, hostOrigin);
         } catch {
           clearTimeout(timer);
           pendingRpcs.delete(rpcId);
