@@ -84,16 +84,27 @@
     return j;
   }
 
-  /* Pide a un portero y, si el original falla, reintenta con el respaldo. */
+  function pyodErrorTransitorio(j){
+    return !j || j.error === 'servidor' || j.error === 'lock_busy' || j.error === 'ocupado' || j.error === 'timeout';
+  }
+
+  /* Pide a un portero y, si el original falla con error transitorio, reintenta con backoff corto. */
   async function pyodPide(qs){
     const intenta = base => pyodTraerJSON(base + qs, { credentials: 'omit' }, 25000);   // GET: leer no tiene efecto; sí se reintenta
     await ACCESO_LISTO;
     pyodVolverAlOriginal();
     let j;
-    try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error:'servidor' }; }
-    if (!(j && j.ok) && (RESPALDO_VIVO || !j || j.error === 'servidor') && pyodUsarRespaldo()) {
-      if (!RESPALDO_VIVO) await new Promise(ok => setTimeout(ok, 1500));
-      try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error:'servidor' }; }
+    try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error: (e && e.message === 'timeout') ? 'timeout' : 'servidor' }; }
+    if (RESPALDO_VIVO) {
+      if (!(j && j.ok) && pyodUsarRespaldo()) {
+        try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error: (e && e.message === 'timeout') ? 'timeout' : 'servidor' }; }
+      }
+      return j;
+    }
+    for (let reintento = 1; reintento <= 2 && !(j && j.ok) && pyodErrorTransitorio(j) && pyodUsarRespaldo(); reintento++) {
+      const esperaMs = reintento === 1 ? 1500 : (2500 + Math.floor(Math.random() * 800));
+      await new Promise(ok => setTimeout(ok, esperaMs));
+      try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error: (e && e.message === 'timeout') ? 'timeout' : 'servidor' }; }
     }
     return j;
   }
@@ -304,11 +315,117 @@
     b.onclick = () => engraneAdmin();
     caja.appendChild(b);
   }
+  // Puente de sesión embebida fail-closed (misma regla de origen que ppp-agent-bridge.js).
+  // Jamás concede acceso sin canje: sólo recibe el token y recarga 1 sola vez para validarlo contra el Portero.
+  const ORIGEN_PORTAL_PAGES = 'https://yod-portal.pages.dev';
+  const EMB_SYNC_KEY = 'pyod_emb_sync_v1';
+  let syncEmbebidaEnCurso = false;
+  let gatesPendientesTrasSync = false;
+  function resolverOrigenPadreConfiable() {
+    try {
+      if (!window || !window.parent || window.parent === window) return null;
+      const search = (typeof location !== 'undefined' && location && typeof location.search === 'string') ? location.search : '';
+      if (new URLSearchParams(search).get('agent') !== '1') return null;
+      const origin = (typeof location !== 'undefined' && location && typeof location.origin === 'string') ? location.origin : '';
+      if (!origin || origin === 'null') return null;
+      const ref = (typeof document !== 'undefined' && document && typeof document.referrer === 'string') ? document.referrer : '';
+      if (!ref) return null;
+      const u = new URL(ref);
+      if (u.origin === origin && /^\/yod-portal\/despacho3d\//.test(u.pathname)) return origin;
+      if (u.origin === ORIGEN_PORTAL_PAGES && (/^\/despacho3d\//.test(u.pathname) || u.pathname === '/')) return ORIGEN_PORTAL_PAGES;
+      return null;
+    } catch (e) { return null; }
+  }
+  function generarNonceEmbebido() {
+    try {
+      if (typeof crypto !== 'undefined' && crypto && typeof crypto.randomUUID === 'function') {
+        return crypto.randomUUID();
+      }
+    } catch (e) {}
+    try {
+      if (typeof crypto !== 'undefined' && crypto && typeof crypto.getRandomValues === 'function') {
+        const bytes = new Uint8Array(16);
+        crypto.getRandomValues(bytes);
+        let hex = '';
+        for (let i = 0; i < bytes.length; i++) hex += bytes[i].toString(16).padStart(2, '0');
+        return hex;
+      }
+    } catch (e) {}
+    return (Date.now().toString(16) + Math.random().toString(16).slice(2) + Math.random().toString(16).slice(2)).slice(0, 32).padEnd(16, '0');
+  }
+  function tokenEmbebidoValido(token) {
+    return typeof token === 'string' && token.length >= 16 && token.length <= 512 && !/[\s\u0000-\u001f]/.test(token);
+  }
+  function iniciarSyncEmbebida() {
+    const hostOrigin = resolverOrigenPadreConfiable();
+    if (!hostOrigin) return false;
+    let yaTieneClave = false, yaIntento = false;
+    try { yaTieneClave = !!localStorage.getItem(LSC); } catch (e) { return false; }
+    if (yaTieneClave) return false;
+    try { yaIntento = sessionStorage.getItem(EMB_SYNC_KEY) === '1'; } catch (e) { return false; }
+    if (yaIntento) return false;
+    const nonce = generarNonceEmbebido();
+    let terminado = false;
+    let timerId = null;
+    syncEmbebidaEnCurso = true;
+    function cerrarSync(recargar) {
+      if (terminado) return;
+      terminado = true;
+      syncEmbebidaEnCurso = false;
+      if (timerId !== null && typeof clearTimeout === 'function') { try { clearTimeout(timerId); } catch (e) {} }
+      timerId = null;
+      try {
+        if (typeof removeEventListener === 'function') removeEventListener('message', onMensaje);
+        else if (window && typeof window.removeEventListener === 'function') window.removeEventListener('message', onMensaje);
+      } catch (e) {}
+      let antiBucleOk = false;
+      try { sessionStorage.setItem(EMB_SYNC_KEY, '1'); antiBucleOk = sessionStorage.getItem(EMB_SYNC_KEY) === '1'; } catch (e) {}
+      if (recargar && antiBucleOk) {
+        location.reload();
+        return;
+      }
+      if (recargar && !antiBucleOk) {
+        void engraneAdmin();
+      }
+      if (gatesPendientesTrasSync) {
+        gatesPendientesTrasSync = false;
+        engancharGates();
+      }
+    }
+    function onMensaje(e) {
+      if (terminado) return;
+      if (!e || e.origin !== hostOrigin || e.source !== window.parent) return;
+      const d = e.data;
+      if (!d || typeof d !== 'object' || d.type !== 'yod:ppp:session-grant' || d.version !== 1 || d.nonce !== nonce) return;
+      if (tokenEmbebidoValido(d.token)) {
+        try {
+          if (!localStorage.getItem(LSC)) localStorage.setItem(LSC, d.token);
+        } catch (err) {
+          cerrarSync(false);
+          return;
+        }
+        cerrarSync(true);
+        return;
+      }
+      cerrarSync(false);
+    }
+    if (typeof addEventListener === 'function') addEventListener('message', onMensaje);
+    else if (window && typeof window.addEventListener === 'function') window.addEventListener('message', onMensaje);
+    timerId = setTimeout(() => cerrarSync(false), 2200);
+    try {
+      window.parent.postMessage({ type: 'yod:ppp:session-request', version: 1, nonce }, hostOrigin);
+    } catch (e) {
+      cerrarSync(false);
+      return false;
+    }
+    return true;
+  }
   // Entrar de forma explícita conserva el mismo login de Google.
   window.YODPortero = { entrar: overlayCorreo, verificar: () => engraneAdmin() };
   function engancharGates() {
     if (sesionYaValidada()) { quitarSubGates(sesionValidada); return; }
     if (!localStorage.getItem(LSC)) {
+      if (syncEmbebidaEnCurso) { gatesPendientesTrasSync = true; return; }
       if (!SIN_GATE && !MODO_SUAVE) overlayCorreo();
     }
     // Los gates propios conservan su salida; nunca crear otra ventana por un fallo de red.
@@ -405,6 +522,7 @@
     // Una navegación recarga también las variables de nube privadas de cada board.
     location.reload();
   });
+  iniciarSyncEmbebida();
   if (document.readyState === 'loading') {
     document.addEventListener('DOMContentLoaded', engancharGates);
     document.addEventListener('DOMContentLoaded', engraneAdmin);
