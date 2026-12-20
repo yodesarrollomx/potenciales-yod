@@ -88,22 +88,29 @@
     return !j || j.error === 'servidor' || j.error === 'lock_busy' || j.error === 'ocupado' || j.error === 'timeout';
   }
 
-  /* Pide a un portero y, si el original falla con error transitorio, reintenta con backoff corto. */
+  /* Pide a un portero y, si el original falla con error transitorio, reintenta con backoff corto (techo total 45 s). */
   async function pyodPide(qs){
-    const intenta = base => pyodTraerJSON(base + qs, { credentials: 'omit' }, 25000);   // GET: leer no tiene efecto; sí se reintenta
+    const limite = Date.now() + 45000;
+    const intenta = base => {
+      const restante = Math.min(25000, limite - Date.now());
+      if (restante <= 0) return Promise.resolve({ ok:false, error:'timeout' });
+      return pyodTraerJSON(base + qs, { credentials: 'omit' }, restante);   // GET: leer no tiene efecto; sí se reintenta
+    };
     await ACCESO_LISTO;
     pyodVolverAlOriginal();
     let j;
     try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error: (e && e.message === 'timeout') ? 'timeout' : 'servidor' }; }
     if (RESPALDO_VIVO) {
-      if (!(j && j.ok) && pyodUsarRespaldo()) {
+      if (!(j && j.ok) && limite - Date.now() >= 4000 && pyodUsarRespaldo()) {
         try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error: (e && e.message === 'timeout') ? 'timeout' : 'servidor' }; }
       }
       return j;
     }
     for (let reintento = 1; reintento <= 2 && !(j && j.ok) && pyodErrorTransitorio(j) && pyodUsarRespaldo(); reintento++) {
       const esperaMs = reintento === 1 ? 1500 : (2500 + Math.floor(Math.random() * 800));
+      if (limite - Date.now() - esperaMs < 4000) break;
       await new Promise(ok => setTimeout(ok, esperaMs));
+      if (limite - Date.now() < 4000) break;
       try { j = await intenta(ENDPOINT); } catch(e){ j = { ok:false, error: (e && e.message === 'timeout') ? 'timeout' : 'servidor' }; }
     }
     return j;
@@ -122,7 +129,7 @@
   const q = new URLSearchParams(location.search);
   const st = q.get('sesion');
   if (st) {
-    localStorage.setItem(LSC, st);
+    try { localStorage.setItem(LSC, st); } catch (e) {}
     q.delete('sesion');
     history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash);
   }
@@ -130,7 +137,7 @@
   const lg = q.get('liga');
   if (lg) {
     pyodPide('?recurso=activar&liga=' + encodeURIComponent(lg))
-      .then(r => { if (r && r.ok && r.token) { localStorage.setItem(LSC, r.token); sessionStorage.removeItem('pyod_rol'); } })
+      .then(r => { if (r && r.ok && r.token) { try { localStorage.setItem(LSC, r.token); } catch (e) {} try { sessionStorage.removeItem('pyod_rol'); } catch (e) {} } })
       .catch(() => {})
       .finally(() => { q.delete('liga'); history.replaceState(null, '', location.pathname + (q.toString() ? '?' + q : '') + location.hash); location.reload(); });
     return;   // esperamos el intercambio; la recarga re-ejecuta el flujo ya con la sesión
@@ -165,7 +172,9 @@
     } catch (e) { return ''; }
   }
   function flush(fin) {
-    const k = localStorage.getItem(LSC); if (!k || cerrado) return;
+    let k = null;
+    try { k = localStorage.getItem(LSC); } catch (e) {}
+    if (!k || cerrado) return;
     /* Los códigos del cargador cuentan como contenido: un primer dato que llegó después del envío de los 5 s, en una
        visita sin clics, se manda en el cierre en vez de perderse (O8 de Astra, Fase 1). */
     const codigos = codigosDelCargador(); if (!buf.length && !codigos) return;
@@ -258,7 +267,7 @@
             $('pgMsg').textContent = 'Verificando con Google… (puede tardar hasta 30 s)';
             try {
               const r = await pyodManda({ tipo: 'acceso-google', credential: resp.credential, request_id: (crypto.randomUUID?.() || Date.now() + '') });
-              if (r.ok && r.autorizado && r.token) { localStorage.setItem(LSC, r.token); sessionStorage.removeItem('pyod_rol'); $('pgMsg').textContent = '✓ Dentro — cargando…'; location.reload(); }
+              if (r.ok && r.autorizado && r.token) { try { localStorage.setItem(LSC, r.token); } catch (e) {} try { sessionStorage.removeItem('pyod_rol'); } catch (e) {} $('pgMsg').textContent = '✓ Dentro — cargando…'; location.reload(); }
               else if (r.ok && !r.autorizado) { $('pgMsg').textContent = 'Tu cuenta de Google aún no tiene acceso — pídelo por WhatsApp:'; const ws = $('pgWs'); ws.style.display = 'block'; ws.onclick = () => window.open('https://wa.me/' + (r.whatsapp || '525518331100') + '?text=' + encodeURIComponent('Hola Alejandro, solicito acceso a los boards YOD (' + pagina + ').'), '_blank'); }
               else $('pgMsg').textContent = r.error === 'servidor' ? 'El servidor de acceso no contestó a tiempo — vuelve a tocar «Continuar con Google»' : 'No se pudo con Google: ' + (r.error || 'reintenta');
             } catch (e) { $('pgMsg').textContent = 'Sin conexión — reintenta'; }
@@ -273,6 +282,12 @@
     }
   }
   // La sesión se valida en esta carga. Un cache de rol no concede acceso.
+  function leerClaveLocal() {
+    try { return localStorage.getItem(LSC); } catch (e) { return null; }
+  }
+  function guardarClaveLocal(v) {
+    try { localStorage.setItem(LSC, v); return true; } catch (e) { return false; }
+  }
   let sesionValidada = '';
   let validacionId = 0;
   let reintentosCanje = 0;
@@ -282,15 +297,15 @@
     // El candado permanece hasta una validación auténtica del servidor.
     const demora = Math.min(300000,15000*Math.pow(2,Math.min(5,reintentosCanje-1)));
     setTimeout(() => {
-      if (peticion === validacionId && k === localStorage.getItem(LSC)) engraneAdmin();
+      if (peticion === validacionId && k === leerClaveLocal()) engraneAdmin();
     }, demora);
   }
   function sesionYaValidada() {
-    const k = localStorage.getItem(LSC);
+    const k = leerClaveLocal();
     return !!k && k === sesionValidada;
   }
   function quitarSubGates(k) {
-    if (!k || k !== localStorage.getItem(LSC) || k !== sesionValidada) return;
+    if (!k || k !== leerClaveLocal() || k !== sesionValidada) return;
     ['gate', 'mapGate'].forEach(id => {
       const g = document.getElementById(id);
       if (!g || !g.querySelector('.gate-box, .mg-box')) return;
@@ -302,6 +317,8 @@
     if (pg) pg.remove(); // no dejar un modal oculto que impida reautenticarse
     const retry = document.getElementById('pyodReintentar');
     if (retry) retry.remove();
+    const reloadBtn = document.getElementById('pyodRecargarTablero');
+    if (reloadBtn) reloadBtn.remove();
     window.dispatchEvent(new Event('resize'));
   }
   function ofrecerReintento() {
@@ -315,12 +332,41 @@
     b.onclick = () => engraneAdmin();
     caja.appendChild(b);
   }
+  function ofrecerRecargaTablero() {
+    if (document.getElementById('pyodRecargarTablero')) return;
+    const g = document.getElementById('gate') || document.getElementById('mapGate');
+    const caja = (g && g.querySelector('.gate-box, .mg-box')) || document.body;
+    if (!caja) return;
+    const b = document.createElement('button');
+    b.id = 'pyodRecargarTablero'; b.type = 'button';
+    b.textContent = 'Recargar tablero';
+    b.onclick = () => location.reload();
+    caja.appendChild(b);
+  }
   // Puente de sesión embebida fail-closed (misma regla de origen que ppp-agent-bridge.js).
   // Jamás concede acceso sin canje: sólo recibe el token y recarga 1 sola vez para validarlo contra el Portero.
   const ORIGEN_PORTAL_PAGES = 'https://yod-portal.pages.dev';
   const EMB_SYNC_KEY = 'pyod_emb_sync_v1';
   let syncEmbebidaEnCurso = false;
   let gatesPendientesTrasSync = false;
+  function pyodHashCorto(s) {
+    let h = 0x811c9dc5;
+    const str = String(s || '');
+    for (let i = 0; i < str.length; i++) {
+      h ^= str.charCodeAt(i);
+      h = Math.imul(h, 0x01000193);
+    }
+    return (h >>> 0).toString(16).padStart(8, '0');
+  }
+  function leerUltimoHashSync() {
+    try { return sessionStorage.getItem(EMB_SYNC_KEY) || ''; } catch (e) { return ''; }
+  }
+  function guardarUltimoHashSync(hash) {
+    try {
+      sessionStorage.setItem(EMB_SYNC_KEY, hash);
+      return sessionStorage.getItem(EMB_SYNC_KEY) === hash;
+    } catch (e) { return false; }
+  }
   function resolverOrigenPadreConfiable() {
     try {
       if (!window || !window.parent || window.parent === window) return null;
@@ -356,19 +402,22 @@
   function tokenEmbebidoValido(token) {
     return typeof token === 'string' && token.length >= 16 && token.length <= 512 && !/[\s\u0000-\u001f]/.test(token);
   }
-  function iniciarSyncEmbebida() {
+  function iniciarSyncEmbebida(opciones) {
+    if (syncEmbebidaEnCurso) return true;
+    const opts = opciones || {};
+    const reemplazar = typeof opts.reemplazarRechazado === 'string' && opts.reemplazarRechazado ? opts.reemplazarRechazado : '';
+    const alFallar = typeof opts.alFallar === 'function' ? opts.alFallar : null;
     const hostOrigin = resolverOrigenPadreConfiable();
     if (!hostOrigin) return false;
-    let yaTieneClave = false, yaIntento = false;
-    try { yaTieneClave = !!localStorage.getItem(LSC); } catch (e) { return false; }
-    if (yaTieneClave) return false;
-    try { yaIntento = sessionStorage.getItem(EMB_SYNC_KEY) === '1'; } catch (e) { return false; }
-    if (yaIntento) return false;
+    const actual = leerClaveLocal();
+    if (!reemplazar && actual) return false;
+    if (reemplazar && actual && actual !== reemplazar) return false;
+    const ultimoHash = leerUltimoHashSync();
     const nonce = generarNonceEmbebido();
     let terminado = false;
     let timerId = null;
     syncEmbebidaEnCurso = true;
-    function cerrarSync(recargar) {
+    function cerrarSync(tokenRecibido) {
       if (terminado) return;
       terminado = true;
       syncEmbebidaEnCurso = false;
@@ -378,16 +427,19 @@
         if (typeof removeEventListener === 'function') removeEventListener('message', onMensaje);
         else if (window && typeof window.removeEventListener === 'function') window.removeEventListener('message', onMensaje);
       } catch (e) {}
-      let antiBucleOk = false;
-      try { sessionStorage.setItem(EMB_SYNC_KEY, '1'); antiBucleOk = sessionStorage.getItem(EMB_SYNC_KEY) === '1'; } catch (e) {}
-      if (recargar && antiBucleOk) {
-        location.reload();
+      if (tokenRecibido) {
+        const hash = pyodHashCorto(tokenRecibido);
+        const antiBucleOk = guardarUltimoHashSync(hash);
+        if (antiBucleOk) {
+          location.reload();
+          return;
+        }
+        ofrecerRecargaTablero();
         return;
       }
-      if (recargar && !antiBucleOk) {
-        void engraneAdmin();
-      }
-      if (gatesPendientesTrasSync) {
+      if (alFallar) {
+        alFallar();
+      } else if (gatesPendientesTrasSync) {
         gatesPendientesTrasSync = false;
         engancharGates();
       }
@@ -398,24 +450,31 @@
       const d = e.data;
       if (!d || typeof d !== 'object' || d.type !== 'yod:ppp:session-grant' || d.version !== 1 || d.nonce !== nonce) return;
       if (tokenEmbebidoValido(d.token)) {
-        try {
-          if (!localStorage.getItem(LSC)) localStorage.setItem(LSC, d.token);
-        } catch (err) {
-          cerrarSync(false);
+        const hashNuevo = pyodHashCorto(d.token);
+        if ((reemplazar && d.token === reemplazar) || (ultimoHash && hashNuevo === ultimoHash)) {
+          cerrarSync(null);
           return;
         }
-        cerrarSync(true);
-        return;
+        const claveActual = leerClaveLocal();
+        if ((!reemplazar && !claveActual) || (reemplazar && (!claveActual || claveActual === reemplazar))) {
+          if (!guardarClaveLocal(d.token)) {
+            cerrarSync(null);
+            return;
+          }
+          try { sessionStorage.removeItem('pyod_rol'); } catch (err) {}
+          cerrarSync(d.token);
+          return;
+        }
       }
-      cerrarSync(false);
+      cerrarSync(null);
     }
     if (typeof addEventListener === 'function') addEventListener('message', onMensaje);
     else if (window && typeof window.addEventListener === 'function') window.addEventListener('message', onMensaje);
-    timerId = setTimeout(() => cerrarSync(false), 2200);
+    timerId = setTimeout(() => cerrarSync(null), 2200);
     try {
       window.parent.postMessage({ type: 'yod:ppp:session-request', version: 1, nonce }, hostOrigin);
     } catch (e) {
-      cerrarSync(false);
+      cerrarSync(null);
       return false;
     }
     return true;
@@ -424,7 +483,7 @@
   window.YODPortero = { entrar: overlayCorreo, verificar: () => engraneAdmin() };
   function engancharGates() {
     if (sesionYaValidada()) { quitarSubGates(sesionValidada); return; }
-    if (!localStorage.getItem(LSC)) {
+    if (!leerClaveLocal()) {
       if (syncEmbebidaEnCurso) { gatesPendientesTrasSync = true; return; }
       if (!SIN_GATE && !MODO_SUAVE) overlayCorreo();
     }
@@ -435,7 +494,7 @@
       const b = document.createElement('button'); b.type = 'button'; b.className = 'pg-alt2';
       b.textContent = 'Entrar con Google';
       b.style.cssText = 'display:block;margin:12px auto 0;font-size:12px;background:none;border:0;text-decoration:underline;cursor:pointer;font-family:inherit';
-      b.onclick = () => localStorage.getItem(LSC) ? engraneAdmin() : overlayCorreo();
+      b.onclick = () => leerClaveLocal() ? engraneAdmin() : overlayCorreo();
       caja.appendChild(b);
     }
   }
@@ -453,7 +512,7 @@
   }
   function purgarCargador() { try { const C = cargadorActivo(); if (C && typeof C.purgar === 'function') C.purgar(); } catch (e) {} }
   async function engraneAdmin() {
-    const k = localStorage.getItem(LSC);
+    const k = leerClaveLocal();
     if (!k || pagina === 'accesos') return;
     const yaValidada = k === sesionValidada;
     const peticion = ++validacionId;
@@ -461,16 +520,20 @@
     try { r = await canjeDeSesion(k); }
     catch (e) { r = null; }
     // No aplicar respuestas anteriores a otra persona o a un cierre de sesión.
-    if (peticion !== validacionId || k !== localStorage.getItem(LSC)) return;
+    if (peticion !== validacionId || k !== leerClaveLocal()) return;
     if (!r || r.ok !== true) {
       const rechazo = r && ['liga','clave','expirado','revocado','sin_sesion','unauthorized','forbidden'].includes(String(r.error || '').toLowerCase());
       if (rechazo) {
         reintentosCanje = 0;
         sesionValidada = '';
-        sessionStorage.removeItem('pyod_rol');
+        try { sessionStorage.removeItem('pyod_rol'); } catch (e) {}
         const admin = document.getElementById('engraneBtn'); if (admin) admin.remove();
         purgarCargador();
-        if (!SIN_GATE && !MODO_SUAVE) overlayCorreo();
+        const pidioNuevo = iniciarSyncEmbebida({
+          reemplazarRechazado: k,
+          alFallar: () => { if (!SIN_GATE && !MODO_SUAVE) overlayCorreo(); }
+        });
+        if (!pidioNuevo && !SIN_GATE && !MODO_SUAVE) overlayCorreo();
       } else {
         if (yaValidada) quitarSubGates(k);
         else ofrecerReintento(); // sigue cerrado hasta canje de la identidad actual
@@ -497,13 +560,17 @@
   /* La caché del cargador pudo abrir la puerta con un canje anterior; si el refresco de fondo dice que esa sesión ya no vale,
      se cierra igual que ante un rechazo del canje (candado, sin engrane, copias privadas fuera). */
   function sesionRechazadaEnFondo(e) {
-    const detalle = (e && e.detail) || {}, k = localStorage.getItem(LSC);
+    const detalle = (e && e.detail) || {}, k = leerClaveLocal();
     if (!k || (detalle.token && detalle.token !== k)) return;
     validacionId++; reintentosCanje = 0; sesionValidada = '';
     try { sessionStorage.removeItem('pyod_rol'); } catch (err) {}
     const admin = document.getElementById('engraneBtn'); if (admin) admin.remove();
     purgarCargador();
-    if (!SIN_GATE && !MODO_SUAVE) overlayCorreo();
+    const pidioNuevo = iniciarSyncEmbebida({
+      reemplazarRechazado: k,
+      alFallar: () => { if (!SIN_GATE && !MODO_SUAVE) overlayCorreo(); }
+    });
+    if (!pidioNuevo && !SIN_GATE && !MODO_SUAVE) overlayCorreo();
   }
   /* Un solo oyente, y solo si el Portero usa al cargador: al cargar la página o, si el cargador llegó después, al primer canje. */
   function escucharRechazoDeFondo() {
@@ -602,7 +669,8 @@
   [data-tema="claro"] .echip.on,[data-tema="claro"] .esc-chip.on,[data-tema="claro"] .estr-btn.on{color:#fff}`;
   const st = document.createElement('style'); st.textContent = css; document.head.appendChild(st);
 
-  const guardado = localStorage.getItem(LST);
+  let guardado = null;
+  try { guardado = localStorage.getItem(LST); } catch (e) {}
   const sistema = () => (matchMedia && matchMedia('(prefers-color-scheme: light)').matches) ? 'claro' : 'oscuro';
   let tema = guardado || sistema();
   function aplicar(t) {
@@ -620,7 +688,7 @@
   function boton() {
     if (document.getElementById('temaBtn')) return;
     const b = document.createElement('button'); b.id = 'temaBtn'; b.type = 'button';
-    b.onclick = () => { const nuevo = tema === 'claro' ? 'oscuro' : 'claro'; localStorage.setItem(LST, nuevo); aplicar(nuevo); };
+    b.onclick = () => { const nuevo = tema === 'claro' ? 'oscuro' : 'claro'; try { localStorage.setItem(LST, nuevo); } catch (e) {} aplicar(nuevo); };
     document.body.appendChild(b); aplicar(tema);
   }
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boton); else boton();

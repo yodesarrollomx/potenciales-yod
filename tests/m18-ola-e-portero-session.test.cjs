@@ -15,6 +15,7 @@ const EMB_SYNC_KEY = 'pyod_emb_sync_v1';
 const PAGES_ORIGIN = 'https://yod-portal.pages.dev';
 const GHPAGES_ORIGIN = 'https://yodesarrollomx.github.io';
 const VALID_TOKEN = 'sy-portero-embebido-valido-1234567890';
+const VALID_TOKEN_2 = 'sy-portero-embebido-nuevo-9876543210';
 
 const netStart = source.indexOf("  let ENDPOINT = '';");
 const netEnd = source.indexOf("  const LSC = 'pyod_clave_v1';");
@@ -28,11 +29,15 @@ const sesCode = source.slice(sesStart, sesEnd);
 
 const espera = () => new Promise(r => setImmediate(r));
 
-function netHarness(respuestas) {
+function netHarness(respuestas, {nowStart = 1_760_000_000_000} = {}) {
   const llamadas = [], relojes = [];
   let siguiente = 0;
+  let now = nowStart;
+  const FakeDate = class extends Date {
+    static now() { return now; }
+  };
   const ctx = {
-    console, AbortController, JSON, Object, Promise, Error,
+    console, AbortController, JSON, Object, Promise, Error, Date: FakeDate,
     ACCESO_LISTO: Promise.resolve(),
     P_: () => ({original: ORIGINAL, respaldo: RESPALDO}),
     setTimeout: (f, ms) => { relojes.push({f, ms, vivo: true}); return relojes.length; },
@@ -51,13 +56,20 @@ function netHarness(respuestas) {
     const r = relojes.find(item => item.vivo && item.ms < 10000);
     if (!r) return null;
     r.vivo = false;
+    now += r.ms;
     r.f();
     return r.ms;
   };
-  const disparaMs = ms => {
-    for (const r of relojes) if (r.vivo && r.ms === ms) { r.vivo = false; r.f(); }
+  const disparaSiguienteTimeout = () => {
+    const r = relojes.find(item => item.vivo && item.ms >= 4000);
+    if (!r) return null;
+    r.vivo = false;
+    now += r.ms;
+    r.f();
+    return r.ms;
   };
-  return {ctx, llamadas, relojes, disparaSiguienteEspera, disparaMs};
+  const advanceNow = ms => { now += ms; };
+  return {ctx, llamadas, relojes, disparaSiguienteEspera, disparaSiguienteTimeout, advanceNow, getNow: () => now};
 }
 
 function embeddedHarness({
@@ -70,6 +82,8 @@ function embeddedHarness({
   readyState = 'complete',
   sinGate = false,
   modoSuave = false,
+  throwLocalStorage = false,
+  throwLocalStorageSetOnly = false,
   throwSessionStorage = false,
   canjeResponse = {ok: true, rol: 'vista'}
 } = {}) {
@@ -122,6 +136,33 @@ function embeddedHarness({
   };
   win.parent = inIframe ? parentWin : win;
 
+  const localStorageObj = throwLocalStorage
+    ? {
+        getItem() { throw new Error('SecurityError'); },
+        setItem() { throw new Error('SecurityError'); },
+        removeItem() { throw new Error('SecurityError'); }
+      }
+    : {
+        getItem: k => (store.has(k) ? store.get(k) : null),
+        setItem: (k, v) => {
+          if (throwLocalStorageSetOnly) throw new Error('SecurityError');
+          store.set(k, String(v));
+        },
+        removeItem: k => store.delete(k)
+      };
+
+  const sessionStorageObj = throwSessionStorage
+    ? {
+        getItem: k => (sstore.has(k) ? sstore.get(k) : null),
+        setItem: () => { throw new Error('QuotaExceededError'); },
+        removeItem: k => sstore.delete(k)
+      }
+    : {
+        getItem: k => (sstore.has(k) ? sstore.get(k) : null),
+        setItem: (k, v) => sstore.set(k, String(v)),
+        removeItem: k => sstore.delete(k)
+      };
+
   const docListeners = new Map();
   const ctx = {
     console,
@@ -132,22 +173,8 @@ function embeddedHarness({
     URL,
     URLSearchParams,
     crypto: globalThis.crypto,
-    localStorage: {
-      getItem: k => (store.has(k) ? store.get(k) : null),
-      setItem: (k, v) => store.set(k, String(v)),
-      removeItem: k => store.delete(k)
-    },
-    sessionStorage: throwSessionStorage
-      ? {
-          getItem: k => (sstore.has(k) ? sstore.get(k) : null),
-          setItem: () => { throw new Error('QuotaExceededError'); },
-          removeItem: k => sstore.delete(k)
-        }
-      : {
-          getItem: k => (sstore.has(k) ? sstore.get(k) : null),
-          setItem: (k, v) => sstore.set(k, String(v)),
-          removeItem: k => sstore.delete(k)
-        },
+    localStorage: localStorageObj,
+    sessionStorage: sessionStorageObj,
     document: {
       readyState,
       referrer,
@@ -167,7 +194,7 @@ function embeddedHarness({
     clearTimeout: id => { if (timers[id - 1]) timers[id - 1].vivo = false; },
     location: {origin, search, reload: () => { reloads++; }},
     overlayCorreo: () => { overlayCalls++; makeNode('porteroGate'); },
-    pyodPide: async () => { canjeCalls++; return canjeResponse; }
+    pyodPide: async () => { canjeCalls++; return typeof canjeResponse === 'function' ? canjeResponse() : canjeResponse; }
   };
 
   vm.createContext(ctx);
@@ -183,11 +210,11 @@ function embeddedHarness({
 }
 
 // ============================================================================
-// #28: pyodPide transient GET retries (lock_busy, ocupado, timeout, servidor)
-//      with backoff + jitter, max 2 retries; pyodManda POST never retries
+// #28 + Audit #6 (MEDIO): pyodPide transient GET retries with backoff + jitter
+//   AND hard 45s total budget ceiling (never ~80s)
 // ============================================================================
 test('Ola E #28: pyodPide reintenta hasta 2 veces ante lock_busy/servidor/ocupado/timeout con backoff + jitter y nunca repite auth errors ni POST', async () => {
-  // 1) lock_busy -> servidor -> ok:true succeeds on 2nd retry (3 total GET calls, retry 1 = 1500ms, retry 2 in [2500, 3300))
+  // 1) lock_busy -> servidor -> ok:true succeeds on 2nd retry (retry 1 = 1500ms, retry 2 in [2500, 3300))
   {
     const h = netHarness([
       {ok: false, error: 'lock_busy'},
@@ -254,7 +281,7 @@ test('Ola E #28: pyodPide reintenta hasta 2 veces ante lock_busy/servidor/ocupad
     assert.equal(h.llamadas.length, 1, `Rechazo ${err} no debe reintentar`);
   }
 
-  // 5) pyodManda (POST) STILL never retries against original even on lock_busy / timeout / servidor
+  // 5) pyodManda (POST) STILL never retries against original
   for (const resp of [{ok: false, error: 'lock_busy'}, {ok: false, error: 'ocupado'}, {ok: false, error: 'timeout'}, {ok: false, error: 'servidor'}]) {
     const h = netHarness([resp, {ok: true, autorizado: true, token: 'no-debe-llegar'}]);
     const j = await h.ctx.pyodManda({tipo: 'acceso-google'});
@@ -263,16 +290,53 @@ test('Ola E #28: pyodPide reintenta hasta 2 veces ante lock_busy/servidor/ocupad
   }
 });
 
+test('Ola E #28 (Audit #6 MEDIO): pyodPide respeta techo total de 45 s acotando el timeout del reintento y cortando si quedan < 4000 ms', async () => {
+  // Attempt 0 hangs for 25 s -> retry 1 waits 1.5 s -> Attempt 1 gets clamped timeout 18.5 s -> total = 45 s (NO retry 2!)
+  {
+    const startClock = 1_760_000_000_000;
+    const h = netHarness(['cuelga', 'cuelga', {ok: true, rol: 'no-debe-llegar'}], {nowStart: startClock});
+    const p = h.ctx.pyodPide('?recurso=canje&t=sy-techo');
+    await espera(); await espera();
+    assert.equal(h.llamadas.length, 1);
+
+    const t1 = h.disparaSiguienteTimeout();
+    assert.equal(t1, 25000, 'Intento 0 usa tope de 25 s');
+    await espera(); await espera();
+
+    const wait1 = h.disparaSiguienteEspera();
+    assert.equal(wait1, 1500, 'Espera de reintento 1 es 1500 ms');
+    await espera(); await espera();
+    assert.equal(h.llamadas.length, 2);
+
+    const t2 = h.disparaSiguienteTimeout();
+    assert.equal(t2, 18500, 'Intento 1 se acota exactamente a 45000 - 26500 = 18500 ms');
+    const j = await p;
+    assert.equal(j.ok, false);
+    assert.equal(j.error, 'timeout');
+    assert.equal(h.llamadas.length, 2, 'Al agotarse el presupuesto de 45 s (< 4000 ms restantes) no lanza un 3er intento');
+    assert.equal(h.getNow() - startClock, 45000);
+  }
+
+  // If remaining time before retry 1 is < 4000 ms after wait, cuts immediately without scheduling retry
+  {
+    const h = netHarness([new TypeError('Failed to fetch'), {ok: true, rol: 'no-debe-llegar'}]);
+    const p = h.ctx.pyodPide('?recurso=canje&t=sy-corto');
+    // Simulate clock advancing 41,000 ms during attempt 0 before fetch rejects
+    h.advanceNow(41000);
+    const j = await p;
+    assert.equal(j.ok, false);
+    assert.equal(h.llamadas.length, 1, 'Si quedan < 4000 ms tras espera no agenda otro reintento');
+  }
+});
+
 // ============================================================================
 // #29 lado PPP: resolverOrigenPadreConfiable fail-closed
 // ============================================================================
 test('Ola E #29 PPP: resolverOrigenPadreConfiable acepta solo orígenes y rutas oficiales de Despacho 3D y falla cerrado en todo lo demás', () => {
-  // Accepted cases
   assert.equal(embeddedHarness({referrer: PAGES_ORIGIN + '/'}).ctx.resolverOrigenPadreConfiable(), PAGES_ORIGIN);
   assert.equal(embeddedHarness({referrer: PAGES_ORIGIN + '/despacho3d/index.html'}).ctx.resolverOrigenPadreConfiable(), PAGES_ORIGIN);
   assert.equal(embeddedHarness({referrer: GHPAGES_ORIGIN + '/yod-portal/despacho3d/index.html'}).ctx.resolverOrigenPadreConfiable(), GHPAGES_ORIGIN);
 
-  // Rejected cases (fail-closed)
   const rejected = [
     {inIframe: false, referrer: PAGES_ORIGIN + '/'},
     {search: '?open=caso-demo&embed=1', referrer: PAGES_ORIGIN + '/'},
@@ -293,12 +357,11 @@ test('Ola E #29 PPP: resolverOrigenPadreConfiable acepta solo orígenes y rutas 
 });
 
 // ============================================================================
-// #29 lado PPP: flujo completo embebido, rechazos, anti-bucle y canje obligatorio
+// #29 lado PPP: flujo completo embebido, hash FNV-1a corto, rechazos y canje obligatorio
 // ============================================================================
-test('Ola E #29 PPP: recepción embebida espera sync sin flash, rechaza origen/source/nonce/token inválidos, recarga 1 vez y exige canje real', () => {
+test('Ola E #29 PPP: recepción embebida espera sync sin flash, guarda solo hash FNV-1a (jamás token crudo), recarga 1 vez y exige canje real', () => {
   const h = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/'});
 
-  // 1) Immediately sent session-request to exact hostOrigin and deferred overlayCorreo (no login flash!)
   assert.equal(h.postedToParent.length, 1);
   assert.equal(h.postedToParent[0].targetOrigin, PAGES_ORIGIN);
   assert.equal(h.postedToParent[0].msg.type, 'yod:ppp:session-request');
@@ -308,83 +371,184 @@ test('Ola E #29 PPP: recepción embebida espera sync sin flash, rechaza origen/s
   assert.equal(h.stats().overlayCalls, 0, 'engancharGates espera la sincronización embebida sin flash de login');
   assert.equal(h.stats().msgListeners, 1);
 
-  // 2) Spoofed origin, wrong source, wrong nonce, wrong version -> completely ignored
+  // Spoofed origin, wrong source, wrong nonce, wrong version -> completely ignored
   h.emitMessage({origin: 'https://evil.example', source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: VALID_TOKEN}});
   h.emitMessage({origin: PAGES_ORIGIN, source: {postMessage() {}}, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: VALID_TOKEN}});
   h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce: 'wrong-nonce-1234', token: VALID_TOKEN}});
   h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 2, nonce, token: VALID_TOKEN}});
   assert.equal(h.store.get(KEY), undefined);
   assert.equal(h.stats().reloads, 0);
-  assert.equal(h.stats().msgListeners, 1, 'Mensajes falsos no cierran ni corrompen el listener');
+  assert.equal(h.stats().msgListeners, 1);
 
-  // 3) Legitimate grant -> saves token, sets anti-loop flag, removes listener, reloads ONCE, NEVER grants access without canje!
+  // Legitimate grant -> saves token, writes ONLY 8-char FNV-1a hash (never raw token!), reloads ONCE, NEVER bypasses canje!
+  const expectedHash = h.ctx.pyodHashCorto(VALID_TOKEN);
+  assert.match(expectedHash, /^[0-9a-f]{8}$/);
   h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: VALID_TOKEN}});
   assert.equal(h.store.get(KEY), VALID_TOKEN);
-  assert.equal(h.sstore.get(EMB_SYNC_KEY), '1');
+  assert.equal(h.sstore.get(EMB_SYNC_KEY), expectedHash, 'EMB_SYNC_KEY guarda solo el hash FNV-1a corto');
+  assert.notEqual(h.sstore.get(EMB_SYNC_KEY), VALID_TOKEN, 'Nunca guarda el token crudo en sessionStorage');
   assert.equal(h.stats().reloads, 1);
-  assert.equal(h.stats().msgListeners, 0, 'Oyente temporal removido tras recibir respuesta');
+  assert.equal(h.stats().msgListeners, 0);
   assert.equal(h.ctx.sesionYaValidada(), false, 'Jamás concede acceso sin canje contra Portero Apps Script');
-  assert.equal(h.nodes.get('gate').classList.contains('off'), false, 'El gate permanece cerrado hasta el canje tras reload');
+  assert.equal(h.nodes.get('gate').classList.contains('off'), false);
 });
 
-test('Ola E #29 PPP: anti-bucle sessionStorage, timeout 2200 ms, token:null, sesión previa y sessionStorage de solo lectura', () => {
-  // 1) Anti-loop: if pyod_emb_sync_v1 === '1' and localStorage is empty, NEVER sends another session-request and opens gate immediately
+// ============================================================================
+// Audit #5 (ALTO): rotación de token expirado previo, NO marcar EMB_SYNC_KEY
+//   en timeout / token:null, y anti-bucle por hash corto
+// ============================================================================
+test('Ola E #29 (Audit #5 ALTO): token:null y timeout NO bloquean re-login en misma pestaña; rechazo de token vencido pide reemplazo sin bucle', async () => {
+  // 1) token: null MUST NOT write EMB_SYNC_KEY -> re-invoking iniciarSyncEmbebida after user logs in accepts fresh token!
   {
-    const h = embeddedHarness({key: '', syncFlag: '1', referrer: PAGES_ORIGIN + '/'});
-    assert.equal(h.postedToParent.length, 0);
-    assert.equal(h.stats().reloads, 0);
+    const h = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/'});
+    const nonce1 = h.postedToParent[0].msg.nonce;
+    h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce: nonce1, token: null}});
+    assert.equal(h.sstore.get(EMB_SYNC_KEY), undefined, 'token:null NO debe marcar EMB_SYNC_KEY');
     assert.equal(h.stats().overlayCalls, 1);
-  }
-
-  // 2) Existing localStorage token -> never requests or overwrites
-  {
-    const h = embeddedHarness({key: VALID_TOKEN, referrer: PAGES_ORIGIN + '/'});
-    assert.equal(h.postedToParent.length, 0);
     assert.equal(h.stats().reloads, 0);
+
+    // Later in the same tab after user signed in on parent: sync CAN accept new token!
+    assert.equal(h.ctx.iniciarSyncEmbebida(), true);
+    const nonce2 = h.postedToParent[1].msg.nonce;
+    h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce: nonce2, token: VALID_TOKEN}});
+    assert.equal(h.store.get(KEY), VALID_TOKEN);
+    assert.equal(h.sstore.get(EMB_SYNC_KEY), h.ctx.pyodHashCorto(VALID_TOKEN));
+    assert.equal(h.stats().reloads, 1);
   }
 
-  // 3) Host replies token: null -> sets anti-loop, removes listener, opens normal gate
+  // 2) Timeout 2200 ms MUST NOT write EMB_SYNC_KEY -> allows later sync in same tab
   {
     const h = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/'});
-    const nonce = h.postedToParent[0].msg.nonce;
-    assert.equal(h.stats().overlayCalls, 0);
-    h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: null}});
-    assert.equal(h.store.get(KEY), undefined);
-    assert.equal(h.sstore.get(EMB_SYNC_KEY), '1');
-    assert.equal(h.stats().msgListeners, 0);
-    assert.equal(h.stats().reloads, 0);
-    assert.equal(h.stats().overlayCalls, 1, 'Tras token:null continúa engancharGates normal');
-  }
-
-  // 4) Host replies malformed/too-short token -> rejected, does NOT save or reload, falls back to gate
-  {
-    const h = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/'});
-    const nonce = h.postedToParent[0].msg.nonce;
-    h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: 'too-short'}});
-    assert.equal(h.store.get(KEY), undefined);
-    assert.equal(h.stats().reloads, 0);
-    assert.equal(h.stats().overlayCalls, 1);
-  }
-
-  // 5) Timeout 2200 ms expires -> sets anti-loop, removes listener, opens normal gate
-  {
-    const h = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/'});
-    assert.equal(h.stats().overlayCalls, 0);
     h.fireTimeout(2200);
-    assert.equal(h.sstore.get(EMB_SYNC_KEY), '1');
+    assert.equal(h.sstore.get(EMB_SYNC_KEY), undefined, 'Timeout NO debe marcar EMB_SYNC_KEY');
     assert.equal(h.stats().msgListeners, 0);
+    assert.equal(h.stats().overlayCalls, 1);
     assert.equal(h.stats().reloads, 0);
-    assert.equal(h.stats().overlayCalls, 1, 'Al vencer 2200 ms continúa engancharGates normal');
   }
 
-  // 6) Read-only sessionStorage that throws -> saves token and calls engraneAdmin without infinite reload loop
+  // 3) Anti-loop by hash: if parent returns a token whose hash matches EMB_SYNC_KEY -> refuses reload and opens gate!
+  //    If parent returns a DIFFERENT token (new hash) -> accepts, updates hash and reloads ONCE!
+  {
+    const probe = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/'});
+    const hashOld = probe.ctx.pyodHashCorto(VALID_TOKEN);
+
+    const sameHash = embeddedHarness({key: '', syncFlag: hashOld, referrer: PAGES_ORIGIN + '/'});
+    const nonceSame = sameHash.postedToParent[0].msg.nonce;
+    sameHash.emitMessage({origin: PAGES_ORIGIN, source: sameHash.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce: nonceSame, token: VALID_TOKEN}});
+    assert.equal(sameHash.store.get(KEY), undefined, 'Mismo hash ya intentado no se guarda ni recarga');
+    assert.equal(sameHash.stats().reloads, 0);
+    assert.equal(sameHash.stats().overlayCalls, 1);
+
+    const newHash = embeddedHarness({key: '', syncFlag: hashOld, referrer: PAGES_ORIGIN + '/'});
+    const nonceNew = newHash.postedToParent[0].msg.nonce;
+    newHash.emitMessage({origin: PAGES_ORIGIN, source: newHash.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce: nonceNew, token: VALID_TOKEN_2}});
+    assert.equal(newHash.store.get(KEY), VALID_TOKEN_2, 'Un token nuevo con hash distinto sí se acepta');
+    assert.equal(newHash.sstore.get(EMB_SYNC_KEY), newHash.ctx.pyodHashCorto(VALID_TOKEN_2));
+    assert.equal(newHash.stats().reloads, 1);
+  }
+
+  // 4) Expired token in localStorage -> engraneAdmin() rejection requests fresh token from trusted parent!
+  //    4a) Parent returns a fresher token (VALID_TOKEN_2 !== VALID_TOKEN) -> replaces & reloads ONCE (0 login flash)
+  {
+    const h = embeddedHarness({
+      key: VALID_TOKEN,
+      referrer: PAGES_ORIGIN + '/',
+      readyState: 'loading',
+      canjeResponse: {ok: false, error: 'expirado'}
+    });
+    assert.equal(h.postedToParent.length, 0, 'Con clave previa no pide sync antes de comprobar canje');
+    await h.ctx.engraneAdmin();
+    assert.equal(h.stats().overlayCalls, 0, 'Tras rechazo en iframe confiable pide reemplazo antes de abrir overlay');
+    assert.equal(h.postedToParent.length, 1);
+    const nonce = h.postedToParent[0].msg.nonce;
+    h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: VALID_TOKEN_2}});
+    assert.equal(h.store.get(KEY), VALID_TOKEN_2);
+    assert.equal(h.sstore.get(EMB_SYNC_KEY), h.ctx.pyodHashCorto(VALID_TOKEN_2));
+    assert.equal(h.stats().reloads, 1);
+    assert.equal(h.stats().overlayCalls, 0);
+  }
+
+  //    4b) Parent returns the SAME expired token (VALID_TOKEN) -> 0 reload loop, immediately opens overlayCorreo!
+  {
+    const h = embeddedHarness({
+      key: VALID_TOKEN,
+      referrer: PAGES_ORIGIN + '/',
+      readyState: 'loading',
+      canjeResponse: {ok: false, error: 'revocado'}
+    });
+    await h.ctx.engraneAdmin();
+    assert.equal(h.postedToParent.length, 1);
+    const nonce = h.postedToParent[0].msg.nonce;
+    h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: VALID_TOKEN}});
+    assert.equal(h.stats().reloads, 0, 'Mismo token rechazado jamás dispara recarga');
+    assert.equal(h.stats().overlayCalls, 1, 'Abre overlayCorreo inmediatamente al recibir el mismo token vencido');
+  }
+
+  //    4c) Parent returns null or times out during expired-token replacement -> 0 reload, opens overlayCorreo!
+  for (const mode of ['null', 'timeout']) {
+    const h = embeddedHarness({
+      key: VALID_TOKEN,
+      referrer: PAGES_ORIGIN + '/',
+      readyState: 'loading',
+      canjeResponse: {ok: false, error: 'expirado'}
+    });
+    await h.ctx.engraneAdmin();
+    const nonce = h.postedToParent[0].msg.nonce;
+    if (mode === 'null') {
+      h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: null}});
+    } else {
+      h.fireTimeout(2200);
+    }
+    assert.equal(h.stats().reloads, 0);
+    assert.equal(h.stats().overlayCalls, 1, `Fallback ${mode} abre overlayCorreo`);
+    assert.equal(h.sstore.get(EMB_SYNC_KEY), undefined);
+  }
+});
+
+// ============================================================================
+// Audit #4 (ALTO) + Audit #7 (BAJO): localStorage bloqueado (SecurityError)
+//   y fallback explícito «Recargar tablero» cuando sessionStorage falla (!antiBucleOk)
+// ============================================================================
+test('Ola E #29 (Audit #4 ALTO + #7 BAJO): localStorage bloqueado no lanza SecurityError y !antiBucleOk muestra botón Recargar tablero en vez de engraneAdmin silencioso', async () => {
+  // 1) Audit #4: localStorage completely blocked (SecurityError on get/set/remove) -> zero uncaught throws!
+  {
+    const h = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/', throwLocalStorage: true});
+    assert.equal(h.ctx.leerClaveLocal(), null);
+    assert.equal(h.ctx.guardarClaveLocal(VALID_TOKEN), false);
+    assert.equal(h.ctx.sesionYaValidada(), false);
+    assert.doesNotThrow(() => h.ctx.engancharGates());
+    await assert.doesNotReject(() => h.ctx.engraneAdmin());
+    // When parent grants token but localStorage.setItem throws -> falls back cleanly to overlayCorreo (0 reloads, 0 throws)
+    const nonce = h.postedToParent[0].msg.nonce;
+    assert.doesNotThrow(() => {
+      h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: VALID_TOKEN}});
+    });
+    assert.equal(h.stats().reloads, 0);
+    assert.equal(h.stats().overlayCalls, 1);
+  }
+
+  // 2) Audit #4 static check: zero unguarded localStorage accesses in portero.js
+  for (const line of source.split(/\r?\n/)) {
+    if (!line.includes('localStorage.')) continue;
+    if (/^\s*\/\//.test(line) || /^\s*\*/.test(line)) continue;
+    assert.match(line, /try\s*\{|localStorage\.removeItem\('yod_canje_fail'\)/, `Acceso localStorage debe estar protegido en try/catch: ${line.trim()}`);
+  }
+
+  // 3) Audit #7: localStorage.setItem succeeds, sessionStorage.setItem throws (!antiBucleOk):
+  //    MUST NOT auto-reload in a loop AND MUST NOT silently run engraneAdmin() over stale PRELLENADO;
+  //    MUST render explicit button «Recargar tablero» wired to location.reload().
   {
     const h = embeddedHarness({key: '', referrer: PAGES_ORIGIN + '/', throwSessionStorage: true});
     const nonce = h.postedToParent[0].msg.nonce;
     h.emitMessage({origin: PAGES_ORIGIN, source: h.parentWin, data: {type: 'yod:ppp:session-grant', version: 1, nonce, token: VALID_TOKEN}});
     assert.equal(h.store.get(KEY), VALID_TOKEN);
-    assert.equal(h.stats().reloads, 0, 'Sin marca anti-bucle persistible jamás hace location.reload() en bucle');
-    assert.equal(h.stats().canjeCalls, 1, 'Valida directamente mediante canje real contra Portero');
+    assert.equal(h.stats().reloads, 0, 'Sin marca anti-bucle persistible jamás hace auto-reload');
+    assert.equal(h.stats().canjeCalls, 0, 'No llama engraneAdmin() silenciosamente sobre PRELLENADO viejo');
+    const reloadBtn = h.nodes.get('pyodRecargarTablero');
+    assert.ok(reloadBtn, 'Muestra botón explícito #pyodRecargarTablero');
+    assert.equal(reloadBtn.textContent, 'Recargar tablero');
+    reloadBtn.onclick();
+    assert.equal(h.stats().reloads, 1, 'El clic del usuario en Recargar tablero ejecuta location.reload()');
   }
 });
 
