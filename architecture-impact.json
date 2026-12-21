@@ -1,7 +1,7 @@
 {
   "model_revision": "2026-12-19.m18-v2.1",
   "proposal_id": "CHG-ARBOL-PPP-20261123",
-  "summary": "Ola G Wave 2 (PPP · G6): agrega reintentos GET acotados con backoff (máx 2 reintentos, techo <= 45 s) en apiGet de los 5 motores PPP (patrimonial, mixto, macrolotes, residencial, unifamiliar) ante lock_busy/servidor/5xx/red sin reintentar clave/401/403 (#28) y evita reintentos de HTTP 401/403 en ppp-case-opening.js; expone YODPortero.sincronizarEmbebida(tokenRechazado, alFallar) en portero.js y lo invoca desde reabrirGate antes de borrar pyod_clave_v1 o abrir #gate en ?agent=1 (#29); protege el login de Google y la sincronización embebida contra bucles de location.reload() cuando el almacenamiento de terceros está bloqueado ofreciendo enlace directo sin agent=1; valida estrictamente https:// en enlaces de renderReuniones() (mixto y macrolotes); actualiza versiones.json a 20261220-m18-ola-g con scripts/versiones.cjs --aplicar.",
+  "summary": "Ola H (Candados estructurales anti-recurrencia en CI · PPP H2): enciende en .github/workflows/verificar-ppp.yml las suites silenciosas m18-05-ppp-board-auth, m18-ola-e-portero-session, m18-ola-g-wave2-ppp y m18-ola-h-guardrails-ppp junto con node --check ppp-board-auth.js; incluye ppp-board-auth.js en la comprobación de bytes publicados de GitHub Pages; actualiza el SHA fijado de yodesarrollomx/yod-portal (.yod-atlas-ui) a 985cb97539b9d156de0c712bec86edd6dc88e625; agrega la prueba estructural tests/m18-ola-h-guardrails-ppp.test.cjs.",
   "components": [
     "SYS-POTENCIALES",
     "SYS-CONTROL",
@@ -9,10 +9,10 @@
     "SYS-PPP2"
   ],
   "tests": [
+    "node --check ppp-board-auth.js",
     "node scripts/versiones.cjs --check",
-    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-ola-g-wave2-ppp.test.cjs",
-    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/*.cjs",
+    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-*.test.cjs tests/versiones.test.cjs",
     "node /home/direccion/worktrees/m18-portal/scripts/verificar-impacto.cjs --model /home/direccion/worktrees/m18-portal/docs/arquitectura/modelo.json --base origin/main --head HEAD --repo yodesarrollomx/potenciales-yod"
   ],
-  "rollback": "Revertir el PR fix/m18-ola-g-ppp-live-fixes en yodesarrollomx/potenciales-yod (git revert) restaura portero.js, ppp-case-opening.js, los 5 motores HTML y las etiquetas ?v=20261220-m18-ola-e sin modificar datos de Google Sheets ni contratos del libro PPP2."
+  "rollback": "Revertir el PR ci/m18-ola-h-guardrails-ppp en yodesarrollomx/potenciales-yod (git revert) restaura .github/workflows/verificar-ppp.yml y elimina tests/m18-ola-h-guardrails-ppp.test.cjs sin modificar datos de Google Sheets ni contratos del libro PPP2."
 }
