@@ -1100,7 +1100,7 @@
         throw err;
       }
     }}
-  function apiPost(body){body=Object.assign({k:clave,tipo_desarrollo:NUBE.TIPO},body);return fetch(NUBE.ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)}).then(r=>r.json())}
+  function apiPost(body){body=Object.assign({k:clave,tipo_desarrollo:NUBE.TIPO},body);const ctl=typeof AbortController==='function'?new AbortController():null;const tm=ctl?setTimeout(()=>ctl.abort(),45000):null;return fetch(NUBE.ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body),...(ctl?{signal:ctl.signal}:{})}).then(r=>r.json()).finally(()=>{if(tm!==null)clearTimeout(tm);});}
   function nuevoRequestId(){return (crypto.randomUUID?.()||Date.now()+'-'+Math.random())}
   function guardarDraft(){if(intakeBoard?.blocking){intakeBoard.persist();return;}try{localStorage.setItem(LS.draft,JSON.stringify({inputs:inputValues(),caso,escenarios,escActivo}))}catch(e){}}
   function cargarDraft(){try{const d=JSON.parse(localStorage.getItem(LS.draft)||'null');if(!d)return;if(d.inputs)Object.entries(d.inputs).forEach(([id,v])=>setControl(id,v));if(d.caso)caso=Object.assign(caso,d.caso);
@@ -1231,7 +1231,7 @@
   // Códigos de rechazo de credencial: portero.js:309 ∩ yod-portal/os/app.js:134 (rechazoAcceso), más «http 401/403» que ese portal ya trata como texto.
   // Cualquier otro motivo (servidor, tiempo agotado, error de hoja…) NO autoriza borrar pyod_clave_v1: es la sesión compartida de todo YOD OS.
   function esRechazoDeCredencial(err){return ['clave','liga','expirado','revocado','sin_sesion','unauthorized','forbidden','http 401','http 403'].includes(String(err&&err.message||err||'').trim().toLowerCase())}
-  function reabrirGate(){const mostrar=()=>{const gate=$('gate');gate.classList.remove('off');gate.style.removeProperty('display');gate.removeAttribute('aria-hidden');$('gateErr').textContent='No se confirmó el acceso a este plan. Valida tu sesión de Google o vuelve a intentar.'};if(new URLSearchParams(location.search).get('agent')==='1'&&typeof window!=='undefined'&&window.YODPortero&&typeof window.YODPortero.sincronizarEmbebida==='function'&&window.YODPortero.sincronizarEmbebida(clave,mostrar))return;mostrar();}
+  function reabrirGate(motivo){const credencial=esRechazoDeCredencial(motivo);const mostrar=()=>{const gate=$('gate');gate.classList.remove('off');gate.style.removeProperty('display');gate.removeAttribute('aria-hidden');$('gateErr').textContent=credencial?'No se confirmó el acceso a este plan. Valida tu sesión de Google o vuelve a intentar.':'El tablero no pudo leer la lista ('+String(motivo&&motivo.message||motivo||'sin detalle').slice(0,80)+'). Tu sesión sigue abierta; vuelve a intentar recargando la página.'};if(credencial&&new URLSearchParams(location.search).get('agent')==='1'&&typeof window!=='undefined'&&window.YODPortero&&typeof window.YODPortero.sincronizarEmbebida==='function'&&window.YODPortero.sincronizarEmbebida(clave,mostrar))return;mostrar();}
   async function intentarEntrar(){
     const v=$('gateClave').value.trim();if(!v){$('gateErr').textContent='Escribe la clave';return}
     $('gateBtn').disabled=true;$('gateErr').textContent='';
