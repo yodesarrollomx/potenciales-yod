@@ -581,11 +581,11 @@ test('G6: renderReuniones en mixto.html y macrolotes.html valida estrictamente h
 });
 
 // ============================================================================
-// 5. Versiones CI check: 20261220-m18-ola-g
+// 5. Versiones CI check: 20261220-m18-ola-i
 // ============================================================================
-test('G6 versiones.json === 20261220-m18-ola-g y scripts/versiones.cjs --check === 0', () => {
+test('G6 versiones.json === 20261220-m18-ola-i y scripts/versiones.cjs --check === 0', () => {
   const v = JSON.parse(read('versiones.json'));
-  assert.equal(v.propia, '20261220-m18-ola-g');
+  assert.equal(v.propia, '20261220-m18-ola-i');
   const res = spawnSync(process.execPath, [path.join(ROOT, 'scripts/versiones.cjs'), '--check'], {cwd: ROOT, encoding: 'utf8'});
   assert.equal(res.status, 0, res.stdout + res.stderr);
 });

@@ -97,7 +97,7 @@ jobs:
           node --test tests/arbol-ppp-visor.test.cjs
           node --test tests/ppp2-portada-arbol.test.cjs
           node --check ppp-board-auth.js
-          node --test tests/m18-05-ppp-board-auth.test.cjs tests/m18-ola-e-portero-session.test.cjs tests/m18-ola-g-wave2-ppp.test.cjs tests/m18-ola-h-guardrails-ppp.test.cjs
+          node --test tests/m18-05-ppp-board-auth.test.cjs tests/m18-ola-e-portero-session.test.cjs tests/m18-ola-g-wave2-ppp.test.cjs tests/m18-ola-h-guardrails-ppp.test.cjs tests/m18-ola-ijk-adversarial-remediation.test.cjs
           git diff --check
       - name: MCP · protocolo y operaciones sobre el servidor PPP aislado
         run: |

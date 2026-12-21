@@ -1,17 +1,21 @@
 {
   "model_revision": "2026-12-19.m18-v2.1",
-  "proposal_id": "CHG-ARBOL-PPP-20261123",
-  "summary": "Ola H (Candados estructurales anti-recurrencia en CI · PPP H2): enciende en .github/workflows/verificar-ppp.yml las suites silenciosas m18-05-ppp-board-auth, m18-ola-e-portero-session, m18-ola-g-wave2-ppp y m18-ola-h-guardrails-ppp junto con node --check ppp-board-auth.js; incluye ppp-board-auth.js en la comprobación de bytes publicados de GitHub Pages; actualiza el SHA fijado de yodesarrollomx/yod-portal (.yod-atlas-ui) a 985cb97539b9d156de0c712bec86edd6dc88e625; agrega la prueba estructural tests/m18-ola-h-guardrails-ppp.test.cjs.",
+  "proposal_id": "CHG-M18-OLA-IJK-20261220",
+  "summary": "Olas I, J y K (remediación adversarial M18 · PPP): timeout de 65 s en ppp-board-auth.js, recuperación superseded de appliedProof, candados de escenario congelado, HMAC de write-claim, modo: 'red' en portero.js, timeout 45 s en apiPost de los 5 motores, linaje y request_id estable en mixto.html, refresco debounced visibilitychange/focus en mixto.html y ppp-patrimonial-native.js, contract_version: 'ppp-bridge-v1' en los 3 puentes, bump versiones.json a 20261220-m18-ola-i y suite de regresión Ola I-J-K cableada en verificar-ppp.yml.",
   "components": [
-    "SYS-POTENCIALES",
-    "SYS-CONTROL",
+    "GAS-PORTERO",
+    "SHEET-PORTERO",
+    "SHEET-PPP-MODELOS",
     "SYS-ARBOL-PPP",
+    "SYS-CONTROL",
+    "SYS-POTENCIALES",
     "SYS-PPP2"
   ],
   "tests": [
     "node --check ppp-board-auth.js",
     "node scripts/versiones.cjs --check",
     "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-*.test.cjs tests/versiones.test.cjs",
+    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-ola-ijk-adversarial-remediation.test.cjs",
     "node /home/direccion/worktrees/m18-portal/scripts/verificar-impacto.cjs --model /home/direccion/worktrees/m18-portal/docs/arquitectura/modelo.json --base origin/main --head HEAD --repo yodesarrollomx/potenciales-yod"
   ],
   "rollback": "Revertir el PR ci/m18-ola-h-guardrails-ppp en yodesarrollomx/potenciales-yod (git revert) restaura .github/workflows/verificar-ppp.yml y elimina tests/m18-ola-h-guardrails-ppp.test.cjs sin modificar datos de Google Sheets ni contratos del libro PPP2."

@@ -45,7 +45,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: yodesarrollomx/yod-portal
-          ref: 5305ffa63a5dcae87859c6a57b02bac6b54bc0b8
+          ref: 27fc2f98cf657a49c52800b30f382019ce8a8f73
           path: .yod-atlas
           persist-credentials: false
           sparse-checkout-cone-mode: false

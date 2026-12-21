@@ -267,7 +267,7 @@
   // NEVER initiates a new write and ALWAYS passes reconcile:true, write_allowed:false.
   async function reconcileNativeVolumes(proposal){
    const originalNonce=nonce,originalBinding=binding,originalCase=saved?.caseId;
-   const send=receipt=>{if(!disposed&&hostOrigin&&nonce===originalNonce&&binding===originalBinding&&saved?.caseId===originalCase)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,receipt},hostOrigin);};
+   const send=receipt=>{if(!disposed&&hostOrigin&&nonce===originalNonce&&binding===originalBinding&&saved?.caseId===originalCase)win.parent.postMessage({type:'yod:ppp:state',version:1,contract_version:'ppp-bridge-v1',nonce,receipt},hostOrigin);};
    if(volumeBusy)return;
    try{
     if(modelType!=='vertical'||!saved?.native||!saved.volumeCapability?.read||typeof applyVolumes!=='function'||proposal?.kind!=='native_volumes'||!id(proposal.request_id)||proposal.case_id!==(binding.agent_case_id||binding.case_id)||proposal.board_case_id!==saved.caseId||proposal.scenario_id!==defended)throw Error('propuesta_invalida');
@@ -293,7 +293,7 @@
   // Demands WebAuthn L2 human_approval + authoritative server verification + exact revision/destination + single-use receipt BEFORE calling applyVolumes.
   async function applyNativeVolumes(proposal){
    const originalNonce=nonce,originalBinding=binding,originalCase=saved?.caseId;
-   const send=receipt=>{if(!disposed&&hostOrigin&&nonce===originalNonce&&binding===originalBinding&&saved?.caseId===originalCase)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,receipt},hostOrigin);};
+   const send=receipt=>{if(!disposed&&hostOrigin&&nonce===originalNonce&&binding===originalBinding&&saved?.caseId===originalCase)win.parent.postMessage({type:'yod:ppp:state',version:1,contract_version:'ppp-bridge-v1',nonce,receipt},hostOrigin);};
    if(volumeBusy)return;
    volumeBusy=true;
    try{
@@ -352,7 +352,7 @@
      throw Error(auth?.error==='board_changed'?'conflicto_revision':auth?.error||'human_approval_unverified');
     }
     const claimExpiresMs=Date.parse(auth.claim_expires_at);
-    const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:proposal.request_id,proposal_id:proposal.request_id,receipt_id:approval.receipt_id,case_id:proposal.case_id,board_case_id:saved.caseId,scenario_id:proposal.scenario_id,action:'ppp_apply_native_volumes',base_version:baseVersion,payload_hash:localHash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at};
+    const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:proposal.request_id,proposal_id:proposal.request_id,receipt_id:approval.receipt_id,case_id:proposal.case_id,board_case_id:saved.caseId,scenario_id:proposal.scenario_id,action:'ppp_apply_native_volumes',base_version:baseVersion,payload_hash:localHash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,...(typeof auth.claim_signature==='string'&&auth.claim_signature?{claim_signature:auth.claim_signature}:{}),...(typeof auth.mutation_hash==='string'&&auth.mutation_hash?{mutation_hash:auth.mutation_hash}:{})};
 
     // 5. Immediate pre-write TOCTOU, H-02 boundary, and H-01B mandatory fencing re-check AFTER await verifier(...) before calling applyVolumes.
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
@@ -375,7 +375,7 @@
     if(typeof volumeContract?.assertWriteClaimActive==='function')volumeContract.assertWriteClaimActive(writeClaim,{now,isClaimActive:claimChecker,requireFenceChecker});
     consumedReceipts.set(approval.receipt_id,{request_id:proposal.request_id,payload_hash:localHash,fingerprint});
     volumeRequests.set(proposal.request_id,{fingerprint,receipt_id:approval.receipt_id,claim_id:auth.claim_id,execution_id:executionId});
-    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,proposal_id:proposal.request_id,payload_hash:localHash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,write_claim:copy(writeClaim),reconcile:false,write_allowed:true,human_approval:copy(approval)});
+    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,proposal_id:proposal.request_id,payload_hash:localHash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,...(typeof auth.claim_signature==='string'&&auth.claim_signature?{claim_signature:auth.claim_signature}:{}),...(typeof auth.mutation_hash==='string'&&auth.mutation_hash?{mutation_hash:auth.mutation_hash}:{}),write_claim:copy(writeClaim),reconcile:false,write_allowed:true,human_approval:copy(approval)});
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
     settleAck(ack,proposal,volumes,originalCase,send);
    }catch(error){send({ok:false,request_id:proposal?.request_id,error:error.message||'propuesta_invalida'});}
@@ -388,7 +388,7 @@
     return {case_id:binding.agent_case_id||binding.case_id,board_case_id:saved.caseId,scenario_id:current.active,defended_scenario_id:defended,revision:saved.revision,confirmed:true,pending:false,volume_draft:binding.volume_draft===true};
    }catch{return null;}
   }
-  function publish(){if(disposed||!permitted||!nonce)return;try{const board=snapshot();if(board)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,board,capabilities:{navigate:true},navigation_context:getVerifiedContext()},hostOrigin);}catch{/* A local draft cannot be promoted to an authorized snapshot. */}}
+  function publish(){if(disposed||!permitted||!nonce)return;try{const board=snapshot();if(board)win.parent.postMessage({type:'yod:ppp:state',version:1,contract_version:'ppp-bridge-v1',nonce,board,capabilities:{navigate:true},navigation_context:getVerifiedContext()},hostOrigin);}catch{/* A local draft cannot be promoted to an authorized snapshot. */}}
   function navigate(m){
    if(!id(m.request_id)||typeof m.target!=='string')return;
    const fingerprint=JSON.stringify([m.target,m.scenario_id,m.revision,m.board_case_id||binding.case_id]);
@@ -412,7 +412,7 @@
      }else{status=observed?.status==='unsupported'?'unsupported':'unavailable';code=observed?.code||'view_not_confirmed';}
     }catch{code='view_unavailable';}
    }
-   win.parent.postMessage({type:'yod:ppp:navigation',version:1,nonce,case_id:binding.case_id,request_id:m.request_id,target:m.target,status,...(code?{code}:{}),...(context?{observed:{case_id:context.case_id,board_case_id:context.board_case_id,scenario_id:context.scenario_id,revision:context.revision,tab:'ppp',target:m.target,...(section?{section_id:section}:{})}}:{})},hostOrigin);
+   win.parent.postMessage({type:'yod:ppp:navigation',version:1,contract_version:'ppp-bridge-v1',nonce,case_id:binding.case_id,request_id:m.request_id,target:m.target,status,...(code?{code}:{}),...(context?{observed:{case_id:context.case_id,board_case_id:context.board_case_id,scenario_id:context.scenario_id,revision:context.revision,tab:'ppp',target:m.target,...(section?{section_id:section}:{})}}:{})},hostOrigin);
   }
   function receive(e){
    if(disposed||!permitted||e.source!==win.parent||e.origin!==hostOrigin)return;
@@ -435,11 +435,11 @@
      void applyNativeVolumes(proposal);
      return;
     }
-    win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,receipt:{ok:false,request_id:m.proposal?.request_id,error:'read_only_model'}},hostOrigin);
+    win.parent.postMessage({type:'yod:ppp:state',version:1,contract_version:'ppp-bridge-v1',nonce,receipt:{ok:false,request_id:m.proposal?.request_id,error:'read_only_model'}},hostOrigin);
    }
   }
   if(permitted){win.addEventListener('message',receive);for(const name of ['click','input','focusin'])win.document.addEventListener?.(name,observeFocus);}
-  return {remember,publish,snapshot,getVerifiedContext,invalidate(){verified=false;publish();},dispose(){disposed=true;saved=null;binding=null;nonce=null;navigationRequests.clear();volumeRequests.clear();consumedReceipts.clear();if(permitted){win.removeEventListener('message',receive);for(const name of ['click','input','focusin'])win.document.removeEventListener?.(name,observeFocus);}}};
+  return {remember,publish,snapshot,getVerifiedContext,selectScenario(scenarioId){if(!saved||!id(scenarioId)||!saved.list.some(v=>v.id===scenarioId))return false;defended=scenarioId;publish();return true;},invalidate(){verified=false;publish();},dispose(){disposed=true;saved=null;binding=null;nonce=null;navigationRequests.clear();volumeRequests.clear();consumedReceipts.clear();if(permitted){win.removeEventListener('message',receive);for(const name of ['click','input','focusin'])win.document.removeEventListener?.(name,observeFocus);}}};
  }
  return {create,latestRegistered,versions,canonicalJson,nativeProposalCanonicalPayload};
 });

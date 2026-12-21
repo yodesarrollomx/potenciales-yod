@@ -34,9 +34,35 @@ var PPPFinancialClaims = (function () {
     function now() { return host.now ? host.now() : new Date().toISOString(); }
     function guarded(fn) { try { return host.withLock(fn); } catch (e) { return { ok: false, error: e.code || 'operation_pending' }; } }
 
+    function timingSafeEqualHex(a, b) {
+      if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length || a.length === 0) return false;
+      var diff = 0;
+      for (var i = 0; i < a.length; i++) diff |= (a.charCodeAt(i) ^ b.charCodeAt(i));
+      return diff === 0;
+    }
+    function isFrozenEntry(entry) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+      if (entry.frozen === true || entry.congelado === true || entry.read_only === true || entry.readOnly === true || entry.archived === true || entry.archivado === true) return true;
+      var status = typeof entry.estado === 'string' ? entry.estado : (typeof entry.status === 'string' ? entry.status : '');
+      return /^(frozen|congelado|read_only|readonly|archived|archivado)$/i.test(status.trim());
+    }
+    function isScenarioFrozen(ctx, scenarioId) {
+      if (!ctx) return false;
+      if (isFrozenEntry(ctx)) return true;
+      if (scenarioId) {
+        if (Array.isArray(ctx.frozen_scenarios) && ctx.frozen_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (Array.isArray(ctx.read_only_scenarios) && ctx.read_only_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (Array.isArray(ctx.archived_scenarios) && ctx.archived_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (ctx.scenario_meta && isFrozenEntry(ctx.scenario_meta[scenarioId])) return true;
+        if (ctx.scenario && (!ctx.scenario.id || ctx.scenario.id === scenarioId) && isFrozenEntry(ctx.scenario)) return true;
+        if (typeof host.isScenarioFrozen === 'function' && host.isScenarioFrozen(ctx, scenarioId) === true) return true;
+      }
+      return false;
+    }
     function context(d, intent) {
       var ctx = host.authorize(d, intent);
       if (!ctx || !ctx.ss || !ctx.actor || ctx.caso_id !== d.caso_id) fault('access_denied');
+      if ((intent === 'write' || intent === 'install') && isScenarioFrozen(ctx, d.escenario_id)) fault('escenario_congelado');
       if (intent === 'write' && ctx.can_write !== true) fault('access_denied');
       return ctx;
     }
@@ -97,7 +123,7 @@ var PPPFinancialClaims = (function () {
     }
 
     function validateAgentWriteClaim(d, ctx, casoId, escenarioId, requestId) {
-      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || /^board-/.test(String(requestId || '')));
+      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || d.claim_signature !== undefined || (plain(d.write_claim) && d.write_claim.claim_signature !== undefined) || d.worker_key !== undefined || ctx.require_signed_claim === true || ctx.is_agent === true || /^board-/.test(String(requestId || '')));
       if (!isAgent) return null;
       var wc = plain(d.write_claim) ? d.write_claim : d;
       if (wc.claim_state !== 'reserved') fault('human_approval_unverified');
@@ -113,9 +139,26 @@ var PPPFinancialClaims = (function () {
       if (!isFinite(expMs)) fault('human_approval_unverified');
       var nowMs = Date.parse(now());
       if (!isFinite(nowMs) || nowMs >= expMs) fault('write_claim_expired');
+      var sig = typeof wc.claim_signature === 'string' ? wc.claim_signature : (typeof d.claim_signature === 'string' ? d.claim_signature : '');
+      var mutHash = typeof wc.mutation_hash === 'string' ? wc.mutation_hash : (typeof d.mutation_hash === 'string' ? d.mutation_hash : '');
+      var enforceSig = !!(typeof host.verifyClaimSignature === 'function' || typeof host.hmacSha256Hex === 'function' || ctx.worker_key || ctx.require_signed_claim === true || wc.claim_signature !== undefined || d.claim_signature !== undefined);
+      if (enforceSig) {
+        if (!/^[a-f0-9]{64}$/.test(sig)) fault('write_claim_signature_invalid');
+        var expectedMutHash = typeof host.hash === 'function' ? host.hash(stable(d.inputs)) : mutHash;
+        if (!expectedMutHash || (mutHash && mutHash !== expectedMutHash)) fault('payload_hash_mismatch');
+        var sigPayload = 'yod-wclaim-v1.' + stable({ base_revision: d.revision_esperada, caso_id: casoId, claim_expires_at: expIso, claim_id: claimId, escenario_id: escenarioId, execution_id: executionId, mutation_hash: expectedMutHash, payload_hash: payloadHash, proposal_id: requestId });
+        if (typeof host.verifyClaimSignature === 'function') {
+          if (host.verifyClaimSignature(sigPayload, sig, ctx) !== true) fault('write_claim_signature_invalid');
+        } else if (typeof host.hmacSha256Hex === 'function' && ctx.worker_key) {
+          if (!timingSafeEqualHex(host.hmacSha256Hex(ctx.worker_key, sigPayload), sig)) fault('write_claim_signature_invalid');
+        } else {
+          fault('write_claim_signature_invalid');
+        }
+        mutHash = expectedMutHash;
+      }
       var priorFence = findFence(ctx.ss, claimId, executionId);
       if (priorFence && priorFence.value[8] === 'fenced') fault('write_claim_fenced');
-      return { claim_id: claimId, execution_id: executionId, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: d.revision_esperada, payload_hash: payloadHash, claim_expires_at: expIso };
+      return { claim_id: claimId, execution_id: executionId, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: d.revision_esperada, payload_hash: payloadHash, claim_expires_at: expIso, claim_signature: sig || null, mutation_hash: mutHash || null };
     }
 
     function checkAgentClaimPreWrite(d, ctx, casoId, escenarioId, requestId, agentClaim) {
@@ -143,10 +186,32 @@ var PPPFinancialClaims = (function () {
         if (typeof d.revision_esperada !== 'string' || !d.revision_esperada) fault('invalid_request');
         var ctx = context(d, 'write');
         var agentClaim = validateAgentWriteClaim(d, ctx, casoId, escenarioId, requestId);
+        var inputsHash = !agentClaim && typeof host.hash === 'function'
+          ? host.hash(stable({ actor: ctx.actor, caso_id: casoId, escenario_id: escenarioId, base_revision: d.revision_esperada, inputs: d.inputs }))
+          : '';
         var old = opFind(ctx.ss, requestId, casoId, escenarioId), reuseOp = null;
         if (old) {
           if (agentClaim && old.value[5] && old.value[5] !== agentClaim.payload_hash) fault('payload_hash_mismatch');
+          if (!agentClaim) {
+            if (old.value[5] && inputsHash && old.value[5] !== inputsHash) fault('request_payload_mismatch');
+            if (old.value[10]) {
+              var oldInputs;
+              try { oldInputs = JSON.parse(old.value[10]); } catch (e) { fault('request_payload_mismatch'); }
+              if (!same(oldInputs, d.inputs)) fault('request_payload_mismatch');
+            }
+          }
           if (old.value[6] === 'confirmed') return host.readModel(ctx);
+          if (old.value[6] === 'applied') {
+            var settledRevW = old.value[7] || host.revision(ctx.ss);
+            if (settledRevW && settledRevW !== old.value[4]) {
+              old.value[6] = 'confirmed'; old.value[7] = settledRevW; old.value[12] = now();
+              old.sheet.getRange(old.row, 1, 1, OP_HEADERS.length).setValues([old.value]);
+              host.flush();
+              return host.readModel(ctx);
+            }
+            return { ok: false, error: 'operation_pending', request_id: requestId };
+          }
+          if (old.value[6] === 'rejected') return { ok: false, error: 'operation_rejected', request_id: requestId, operation_status: 'rejected' };
           if (old.value[6] === 'expired_before_write') {
             if (!agentClaim || agentClaim.claim_id === String(old.value[8]) || agentClaim.execution_id === String(old.value[9])) fault('write_claim_fenced');
             reuseOp = old;
@@ -160,7 +225,7 @@ var PPPFinancialClaims = (function () {
         }
         var ledger = table(ctx.ss, OPS, OP_HEADERS, true), stamp = now();
         host.protectLedger(ctx, ledger);
-        var record = [requestId, casoId, escenarioId, ctx.actor, d.revision_esperada, agentClaim ? agentClaim.payload_hash : '', 'pending', '', agentClaim ? agentClaim.claim_id : '', agentClaim ? agentClaim.execution_id : '', JSON.stringify(d.inputs), reuseOp ? reuseOp.value[11] : stamp, stamp];
+        var record = [requestId, casoId, escenarioId, ctx.actor, d.revision_esperada, agentClaim ? agentClaim.payload_hash : inputsHash, 'pending', '', agentClaim ? agentClaim.claim_id : '', agentClaim ? agentClaim.execution_id : '', JSON.stringify(d.inputs), reuseOp ? reuseOp.value[11] : stamp, stamp];
         var opRow;
         if (reuseOp) {
           opRow = reuseOp.row;
@@ -182,7 +247,17 @@ var PPPFinancialClaims = (function () {
             return { ok: false, error: preWriteErr, request_id: requestId, operation_status: 'expired_before_write' };
           }
         }
-        host.writeInputs(ctx, d, { request_id: requestId, ledger_row: opRow, ledger_sheet: ledger });
+        try {
+          host.writeInputs(ctx, d, { request_id: requestId, ledger_row: opRow, ledger_sheet: ledger });
+        } catch (e) {
+          if (e && e.definitely_not_committed === true) {
+            record[6] = 'rejected'; record[12] = now();
+            ledger.getRange(opRow, 1, 1, OP_HEADERS.length).setValues([record]);
+            host.flush();
+            return { ok: false, error: 'operation_rejected', request_id: requestId, operation_status: 'rejected' };
+          }
+          throw e;
+        }
         host.flush();
         var newRev = host.revision(ctx.ss);
         record[6] = 'confirmed'; record[7] = newRev; record[12] = now();
@@ -248,7 +323,7 @@ var PPPFinancialClaims = (function () {
             host.flush();
             return Object.assign({}, baseReply, { status: 'applied', applied: true, result_revision: settledRev });
           }
-          if (op.value[6] === 'expired_before_write') {
+          if (op.value[6] === 'rejected' || op.value[6] === 'expired_before_write') {
             if (currentRev !== baseVersion) return Object.assign({}, baseReply, { status: 'uncertain', reason: 'revision_changed' });
             if (!isFinite(nowMs) || nowMs <= expMs) return Object.assign({}, baseReply, { status: 'not_applied', applied: false, fenced: false });
             recordFence(ctx, { claim_id: claimId, execution_id: executionId, request_id: requestId, caso_id: casoId, escenario_id: escenarioId, actor: ctx.actor, base_revision: baseVersion, payload_hash: payloadHash, estado: 'fenced', claim_expires_at: expIso, fenced_at: fetchedAt });

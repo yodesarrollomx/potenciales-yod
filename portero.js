@@ -576,7 +576,8 @@
     const C = cargadorActivo();
     if (!C) return pyodPide('?recurso=canje&t=' + encodeURIComponent(k));
     escucharRechazoDeFondo();   // si el cargador llegó después de portero.js, igual se escucha lo que su caché pudo dar por bueno
-    return C.sesion.canjear({}).then(x => x && x.ok === true
+    const modo = resolverOrigenPadreConfiable() ? { modo: 'red' } : {};
+    return C.sesion.canjear(modo).then(x => x && x.ok === true
       ? { ok: true, token: x.token, rol: x.rol, boards: x.boards, nombre: x.nombre, correo: x.correo }
       : { ok: false, error: x && x.error });
   }

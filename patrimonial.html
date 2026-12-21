@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <script src="https://yodesarrollomx.github.io/yod-portal/os/yod-acceso.js?v=20261031-fase1-e2"></script>
 <script src="https://yodesarrollomx.github.io/yod-portal/os/yod-cargador.js?v=20261031-fase1-e2"></script>
-<script src="ppp-entrada.js?v=20261220-m18-ola-g"></script>
+<script src="ppp-entrada.js?v=20261220-m18-ola-i"></script>
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta name="robots" content="noindex,nofollow">
 <title>PPP Patrimonial / Rentas · Potenciales · YoDesarrollo</title>
@@ -324,13 +324,13 @@
     .comp-scroll{border:1px solid #ddd;overflow:visible}
   }
 </style>
-<link rel="stylesheet" href="ppp-intake.css?v=20261220-m18-ola-g">
-<script src="ppp-intake.js?v=20261220-m18-ola-g"></script>
-<link rel="stylesheet" href="ppp-presentation.css?v=20261220-m18-ola-g">
-<script src="ppp-presentation.js?v=20261220-m18-ola-g"></script>
-<script src="ppp-folio.js?v=20261220-m18-ola-g"></script>
-<link rel="stylesheet" href="ppp-stages.css?v=20261220-m18-ola-g">
-<script src="ppp-stages.js?v=20261220-m18-ola-g"></script>
+<link rel="stylesheet" href="ppp-intake.css?v=20261220-m18-ola-i">
+<script src="ppp-intake.js?v=20261220-m18-ola-i"></script>
+<link rel="stylesheet" href="ppp-presentation.css?v=20261220-m18-ola-i">
+<script src="ppp-presentation.js?v=20261220-m18-ola-i"></script>
+<script src="ppp-folio.js?v=20261220-m18-ola-i"></script>
+<link rel="stylesheet" href="ppp-stages.css?v=20261220-m18-ola-i">
+<script src="ppp-stages.js?v=20261220-m18-ola-i"></script>
 </head>
 <body>
 <div id="gate"><div class="gate-box">
@@ -510,10 +510,10 @@
 </div></div>
 
 <div id="toast"></div>
-<link rel="stylesheet" href="ppp-patrimonial-native.css?v=20261220-m18-ola-g">
-<script src="ppp-case-loader.js?v=20261220-m18-ola-g"></script><script src="ppp-case-opening.js?v=20261220-m18-ola-g"></script>
-<script src="ppp-board-auth.js?v=20261220-m18-ola-g"></script>
-<script src="ppp-version-bridge.js?v=20261220-m18-ola-g"></script><script src="ppp-agent-bridge.js?v=20261220-m18-ola-g"></script><script src="ppp-agent-cards.js?v=20261220-m18-ola-g"></script><script src="ppp-patrimonial-native.js?v=20261220-m18-ola-g"></script>
+<link rel="stylesheet" href="ppp-patrimonial-native.css?v=20261220-m18-ola-i">
+<script src="ppp-case-loader.js?v=20261220-m18-ola-i"></script><script src="ppp-case-opening.js?v=20261220-m18-ola-i"></script>
+<script src="ppp-board-auth.js?v=20261220-m18-ola-i"></script>
+<script src="ppp-version-bridge.js?v=20261220-m18-ola-i"></script><script src="ppp-agent-bridge.js?v=20261220-m18-ola-i"></script><script src="ppp-agent-cards.js?v=20261220-m18-ola-i"></script><script src="ppp-patrimonial-native.js?v=20261220-m18-ola-i"></script>
 <script>
 (() => {
   /* ================== CONFIG DE NUBE ================== */
@@ -1100,7 +1100,7 @@
         throw err;
       }
     }}
-  function apiPost(body){body=Object.assign({k:clave,tipo_desarrollo:NUBE.TIPO},body);return fetch(NUBE.ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body)}).then(r=>r.json())}
+  function apiPost(body){body=Object.assign({k:clave,tipo_desarrollo:NUBE.TIPO},body);const ctl=typeof AbortController==='function'?new AbortController():null;const tm=ctl?setTimeout(()=>ctl.abort(),45000):null;return fetch(NUBE.ENDPOINT,{method:'POST',headers:{'Content-Type':'text/plain;charset=utf-8'},body:JSON.stringify(body),...(ctl?{signal:ctl.signal}:{})}).then(r=>r.json()).finally(()=>{if(tm!==null)clearTimeout(tm);});}
   function nuevoRequestId(){return (crypto.randomUUID?.()||Date.now()+'-'+Math.random())}
   function guardarDraft(){if(intakeBoard?.blocking){intakeBoard.persist();return;}try{localStorage.setItem(LS.draft,JSON.stringify({inputs:inputValues(),caso,escenarios,escActivo}))}catch(e){}}
   function cargarDraft(){try{const d=JSON.parse(localStorage.getItem(LS.draft)||'null');if(!d)return;if(d.inputs)Object.entries(d.inputs).forEach(([id,v])=>setControl(id,v));if(d.caso)caso=Object.assign(caso,d.caso);
@@ -1231,7 +1231,7 @@
   // Códigos de rechazo de credencial: portero.js:309 ∩ yod-portal/os/app.js:134 (rechazoAcceso), más «http 401/403» que ese portal ya trata como texto.
   // Cualquier otro motivo (servidor, tiempo agotado, error de hoja…) NO autoriza borrar pyod_clave_v1: es la sesión compartida de todo YOD OS.
   function esRechazoDeCredencial(err){return ['clave','liga','expirado','revocado','sin_sesion','unauthorized','forbidden','http 401','http 403'].includes(String(err&&err.message||err||'').trim().toLowerCase())}
-  function reabrirGate(){const mostrar=()=>{const gate=$('gate');gate.classList.remove('off');gate.style.removeProperty('display');gate.removeAttribute('aria-hidden');$('gateErr').textContent='No se confirmó el acceso a este plan. Valida tu sesión de Google o vuelve a intentar.'};if(new URLSearchParams(location.search).get('agent')==='1'&&typeof window!=='undefined'&&window.YODPortero&&typeof window.YODPortero.sincronizarEmbebida==='function'&&window.YODPortero.sincronizarEmbebida(clave,mostrar))return;mostrar();}
+  function reabrirGate(motivo){const credencial=esRechazoDeCredencial(motivo);const mostrar=()=>{const gate=$('gate');gate.classList.remove('off');gate.style.removeProperty('display');gate.removeAttribute('aria-hidden');$('gateErr').textContent=credencial?'No se confirmó el acceso a este plan. Valida tu sesión de Google o vuelve a intentar.':'El tablero no pudo leer la lista ('+String(motivo&&motivo.message||motivo||'sin detalle').slice(0,80)+'). Tu sesión sigue abierta; vuelve a intentar recargando la página.'};if(credencial&&new URLSearchParams(location.search).get('agent')==='1'&&typeof window!=='undefined'&&window.YODPortero&&typeof window.YODPortero.sincronizarEmbebida==='function'&&window.YODPortero.sincronizarEmbebida(clave,mostrar))return;mostrar();}
   async function intentarEntrar(){
     const v=$('gateClave').value.trim();if(!v){$('gateErr').textContent='Escribe la clave';return}
     $('gateBtn').disabled=true;$('gateErr').textContent='';
@@ -1298,10 +1298,10 @@
     else apiGet({recurso:'lista'}).then(r=>{if(r.ok){casosCache=r.casos||[];cfgBoard=r.config||{};$('gate').classList.add('off');drenarCola();}else if(PPPCaseOpening.isAuthenticationError(r.error)){reabrirGate();}else{toast('El catálogo no respondió. Tu sesión se conserva; vuelve a cargar Mis casos.');}}).catch(()=>{toast('Sin conexión con el catálogo. Tu sesión y tu borrador se conservan.');});}
 })();
 </script>
-<script src="modelos.js?v=20261220-m18-ola-g"></script>
-<script src="portero.js?v=20261220-m18-ola-g"></script>
+<script src="modelos.js?v=20261220-m18-ola-i"></script>
+<script src="portero.js?v=20261220-m18-ola-i"></script>
 <script src="https://yodesarrollomx.github.io/yod-portal/os/shell.js?v=20261031-fase1-e2"></script>
-<script src="ppp-expediente.js?v=20261220-m18-ola-g"></script>
+<script src="ppp-expediente.js?v=20261220-m18-ola-i"></script>
 </body>
 </html>
 

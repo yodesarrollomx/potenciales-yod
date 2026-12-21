@@ -51,11 +51,32 @@ var PPPStages = (function () {
   function createService(host) {
     ['authorize', 'revision', 'readModel', 'readPlan', 'capability', 'validateWrite', 'writeDrivers', 'validateCalculation', 'withLock', 'hash', 'audit', 'protectLedger', 'flush'].forEach(function (name) { if (typeof host[name] !== 'function') fail('missing_host_' + name); });
     function now() { return host.now ? host.now() : new Date().toISOString(); }
+    function isFrozenEntry(entry) {
+      if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return false;
+      if (entry.frozen === true || entry.congelado === true || entry.read_only === true || entry.readOnly === true || entry.archived === true || entry.archivado === true) return true;
+      var status = typeof entry.estado === 'string' ? entry.estado : (typeof entry.status === 'string' ? entry.status : '');
+      return /^(frozen|congelado|read_only|readonly|archived|archivado)$/i.test(status.trim());
+    }
+    function isScenarioFrozen(ctx, scenarioId) {
+      if (!ctx) return false;
+      if (isFrozenEntry(ctx)) return true;
+      if (scenarioId) {
+        if (Array.isArray(ctx.frozen_scenarios) && ctx.frozen_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (Array.isArray(ctx.read_only_scenarios) && ctx.read_only_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (Array.isArray(ctx.archived_scenarios) && ctx.archived_scenarios.indexOf(scenarioId) >= 0) return true;
+        if (ctx.scenario_meta && isFrozenEntry(ctx.scenario_meta[scenarioId])) return true;
+        if (ctx.scenario && (!ctx.scenario.id || ctx.scenario.id === scenarioId) && isFrozenEntry(ctx.scenario)) return true;
+        if (typeof host.isScenarioFrozen === 'function' && host.isScenarioFrozen(ctx, scenarioId) === true) return true;
+      }
+      return false;
+    }
     function context(d, intent) {
       if (!plain(d)) fail('invalid_request');
       identity(d.caso_id); identity(d.escenario_id);
       var ctx = host.authorize(d, intent);
-      if (!ctx || !ctx.ss || !ctx.actor || ctx.caso_id !== d.caso_id || TYPES.indexOf(ctx.type) < 0 || d.tipo_desarrollo !== ctx.type || !Array.isArray(ctx.scenarios) || ctx.scenarios.indexOf(d.escenario_id) < 0 || (intent === 'write' && ctx.can_write !== true)) fail('access_denied');
+      if (!ctx || !ctx.ss || !ctx.actor || ctx.caso_id !== d.caso_id || TYPES.indexOf(ctx.type) < 0 || d.tipo_desarrollo !== ctx.type || !Array.isArray(ctx.scenarios) || ctx.scenarios.indexOf(d.escenario_id) < 0) fail('access_denied');
+      if (intent === 'write' && isScenarioFrozen(ctx, d.escenario_id)) fail('escenario_congelado');
+      if (intent === 'write' && ctx.can_write !== true) fail('access_denied');
       ctx.scenario_id = d.escenario_id; return ctx;
     }
     function table(ss, create) {
@@ -86,8 +107,10 @@ var PPPStages = (function () {
         model.stage_calculated_by_scenario[id] = CHECKS.every(function(key){return verified[key];});
       });
       var cap = capability(host.capability(ctx));
+      var scenarioEntry = Array.isArray(model.escenarios) ? model.escenarios.filter(function (e) { return e && e.id === ctx.scenario_id; })[0] : null;
+      var frozen = isScenarioFrozen(ctx, ctx.scenario_id) || isFrozenEntry(model) || isFrozenEntry(scenarioEntry) || (Array.isArray(model.frozen_scenarios) && model.frozen_scenarios.indexOf(ctx.scenario_id) >= 0) || (Array.isArray(model.read_only_scenarios) && model.read_only_scenarios.indexOf(ctx.scenario_id) >= 0) || (Array.isArray(model.archived_scenarios) && model.archived_scenarios.indexOf(ctx.scenario_id) >= 0);
       cap.read = cap.read && !!model.stages_by_scenario[ctx.scenario_id];
-      cap.write = cap.write && cap.read && ctx.can_write === true;
+      cap.write = cap.write && cap.read && ctx.can_write === true && !frozen;
       model.capabilities = model.capabilities || {}; model.capabilities.stages = cap;
       if (receipt) {
         model.stage_receipt = receipt;
