@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: yodesarrollomx/yod-portal
-          ref: 447fc85daff3c9be0f52a89b85b1a85f26545952
+          ref: 985cb97539b9d156de0c712bec86edd6dc88e625
           path: .yod-atlas-ui
           persist-credentials: false
       - uses: actions/setup-node@v4
@@ -96,6 +96,8 @@ jobs:
           node --test tests/arbol-ppp-servidor.test.cjs
           node --test tests/arbol-ppp-visor.test.cjs
           node --test tests/ppp2-portada-arbol.test.cjs
+          node --check ppp-board-auth.js
+          node --test tests/m18-05-ppp-board-auth.test.cjs tests/m18-ola-e-portero-session.test.cjs tests/m18-ola-g-wave2-ppp.test.cjs tests/m18-ola-h-guardrails-ppp.test.cjs
           git diff --check
       - name: MCP · protocolo y operaciones sobre el servidor PPP aislado
         run: |
@@ -176,7 +178,7 @@ jobs:
           const fs=require('node:fs'),crypto=require('node:crypto');
           const digest=b=>crypto.createHash('sha256').update(b).digest('hex');
           (async()=>{
-            const paths=['ppp-intake.js','ppp-intake.css','ppp-stages.js','ppp-stages.css','residencial.html','unifamiliar.html','index.html','ppp-projects.js','ppp-home.css','ppp-catalog.js','ppp-catalog.css','mapa.html','ppp-ui.js','ppp-cadena.js','ppp-cadena.css','ppp-version-bridge.js','ppp-volumes.js','ppp-volumes.css','ppp-volumes-native.js','tests/fixtures/departamentos-volumenes.html','mixto.html','macrolotes.html','patrimonial.html','ppp-case-opening.js','portero.js','ppp2.html','ppp2.js','ppp2.css','visor.html','visor.js','visor.css','visor-comparar.html','visor-compara.js','visor-comparar.css','visor-pestanas.js','visor-pestanas.css','visor-explica.js','visor-explica-grafo.js','ppp-libro.js','img/visor-miniatura.png'];
+            const paths=['ppp-intake.js','ppp-intake.css','ppp-stages.js','ppp-stages.css','residencial.html','unifamiliar.html','index.html','ppp-projects.js','ppp-home.css','ppp-catalog.js','ppp-catalog.css','mapa.html','ppp-ui.js','ppp-cadena.js','ppp-cadena.css','ppp-version-bridge.js','ppp-board-auth.js','ppp-volumes.js','ppp-volumes.css','ppp-volumes-native.js','tests/fixtures/departamentos-volumenes.html','mixto.html','macrolotes.html','patrimonial.html','ppp-case-opening.js','portero.js','ppp2.html','ppp2.js','ppp2.css','visor.html','visor.js','visor.css','visor-comparar.html','visor-compara.js','visor-comparar.css','visor-pestanas.js','visor-pestanas.css','visor-explica.js','visor-explica-grafo.js','ppp-libro.js','img/visor-miniatura.png'];
             for(const path of paths){
               const expected=digest(fs.readFileSync(path));let verified=false;
               for(let attempt=0;attempt<6;attempt++){
