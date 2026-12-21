@@ -804,9 +804,9 @@
     if(modoLocal){sheetFailure=true;sheetStatus('Sin conexión · cantidades pendientes; resultados anteriores');return;}
     const job=sheetPending;if(!job.request_id)job.request_id=nuevoRequestId();sheetPending=null;sheetBusy=true;
     try{const m=await apiPost({tipo:'sheet-cantidades',caso_id:caso.caso_id,escenario_id:job.scenario,inputs:job.inputs,revision_esperada:sheetModel.revision,request_id:job.request_id});
-      if(!m.ok){sheetFailure=true;const definitive=['conflicto_revision','escenario_congelado','invalid_request','access_denied'].includes(m.error);sheetPending=definitive?{scenario:job.scenario,inputs:job.inputs}:job;sheetStatus(m.error==='conflicto_revision'?'Conflicto: hay cambios en Sheets. Recarga antes de guardar.':'No se guardó: '+m.error);toast('No se confirmó el cambio: '+m.error);return;}
-      if(!acceptSheetModel(m,escActivo,!!sheetPending)){sheetPending=sheetPending?{scenario:job.scenario,inputs:{...job.inputs,...sheetPending.inputs}}:job;guardarDraft();}
-    }catch(e){sheetPending=sheetPending?{scenario:job.scenario,inputs:{...job.inputs,...sheetPending.inputs},request_id:job.request_id}:job;sheetFailure=true;sheetStatus('Sin conexión · cambios pendientes; resultados anteriores');}
+      if(!m.ok){sheetFailure=true;const definitive=['conflicto_revision','escenario_congelado','invalid_request','access_denied'].includes(m.error);if(!sheetPending)sheetPending=definitive?{scenario:job.scenario,inputs:job.inputs}:job;sheetStatus(m.error==='conflicto_revision'?'Conflicto: hay cambios en Sheets. Recarga antes de guardar.':'No se guardó: '+m.error);toast('No se confirmó el cambio: '+m.error);return;}
+      if(!acceptSheetModel(m,escActivo,!!sheetPending)){if(!sheetPending)sheetPending=job;else if(sheetPending.scenario===job.scenario)sheetPending={scenario:job.scenario,inputs:{...job.inputs,...sheetPending.inputs}};guardarDraft();}
+    }catch(e){if(!sheetPending){sheetPending=job;}else if(sheetPending.scenario===job.scenario){const merged={...job.inputs,...sheetPending.inputs};const samePayload=Object.keys(merged).length===Object.keys(job.inputs).length&&Object.keys(merged).every(k=>merged[k]===job.inputs[k]);sheetPending=samePayload?{scenario:job.scenario,inputs:merged,request_id:job.request_id}:{scenario:job.scenario,inputs:merged};}sheetFailure=true;sheetStatus('Sin conexión · cambios pendientes; resultados anteriores');}
     finally{sheetBusy=false;syncVolumes();if(sheetPending&&!sheetFailure)flushSheetSync();}
   }
   function isScenarioWriteFrozen(scenarioId=escActivo){

@@ -197,7 +197,7 @@ var PPPVolumes = (function () {
       return proof.desired_hash === host.hash(stable(desired));
     }
     function validateAgentWriteClaim(d, ctx, id) {
-      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || d.claim_signature !== undefined || (plain(d.write_claim) && d.write_claim.claim_signature !== undefined) || d.worker_key !== undefined || ctx.worker_key !== undefined || ctx.require_signed_claim === true || ctx.is_agent === true || /^board-/.test(String(id.request_id || '')));
+      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || d.claim_signature !== undefined || (plain(d.write_claim) && d.write_claim.claim_signature !== undefined) || d.worker_key !== undefined || ctx.require_signed_claim === true || ctx.is_agent === true || /^board-/.test(String(id.request_id || '')));
       if (!isAgent) return null;
       var wc = plain(d.write_claim) ? d.write_claim : d;
       if (wc.claim_state !== 'reserved') fault('human_approval_unverified');

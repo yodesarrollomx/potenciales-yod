@@ -123,7 +123,7 @@ var PPPFinancialClaims = (function () {
     }
 
     function validateAgentWriteClaim(d, ctx, casoId, escenarioId, requestId) {
-      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || d.claim_signature !== undefined || (plain(d.write_claim) && d.write_claim.claim_signature !== undefined) || d.worker_key !== undefined || ctx.worker_key !== undefined || ctx.require_signed_claim === true || ctx.is_agent === true || /^board-/.test(String(requestId || '')));
+      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || d.claim_signature !== undefined || (plain(d.write_claim) && d.write_claim.claim_signature !== undefined) || d.worker_key !== undefined || ctx.require_signed_claim === true || ctx.is_agent === true || /^board-/.test(String(requestId || '')));
       if (!isAgent) return null;
       var wc = plain(d.write_claim) ? d.write_claim : d;
       if (wc.claim_state !== 'reserved') fault('human_approval_unverified');
