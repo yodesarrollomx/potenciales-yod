@@ -357,6 +357,7 @@
           win.parent.postMessage({
             type: 'yod:ppp:verify-approval',
             version: PROTOCOL_VERSION,
+            contract_version: 'ppp-bridge-v1',
             rpc_id: rpcId,
             case_id: targetCaseId,
             board_case_id: targetCaseId,

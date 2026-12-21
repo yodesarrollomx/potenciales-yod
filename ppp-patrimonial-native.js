@@ -326,9 +326,16 @@
       root.querySelector('#pnCaseNotes').oninput=e=>{metadataDraft.notas_caso=e.target.value;persist();};
       persist();
     }
+    let lastFocusRefreshAt=0;
+    const onFocusRefresh=()=>{if(destroyed||store.busy||store.dirty()||document.hidden)return;const ts=now();if(ts-lastFocusRefreshAt<5000)return;lastFocusRefreshAt=ts;void store.refresh();};
+    const onVisibilityRefresh=()=>{if(!document.hidden)onFocusRefresh();};
+    const hasDocVis=typeof document!=='undefined'&&typeof document.addEventListener==='function';
+    const hasWinFocus=typeof window!=='undefined'&&typeof window.addEventListener==='function';
+    if(hasDocVis)document.addEventListener('visibilitychange',onVisibilityRefresh);
+    if(hasWinFocus)window.addEventListener('focus',onFocusRefresh);
     try{if(cache){store.restore(cache);if(model)store.acceptRead(model);}else store.load(model);}
-    catch(err){destroyed=true;agentBridge?.dispose();clearTimeout(timer);store.destroy();root.remove();legacy.forEach(e=>e.hidden=false);document.body.classList.remove('patrimonial-native');throw err;}
-    return {store,destroy(){persist();destroyed=true;agentBridge?.dispose();clearTimeout(timer);store.destroy();root.remove();legacy.forEach(e=>e.hidden=false);document.body.classList.remove('patrimonial-native');},clearCache(){removeCache(store.id);}};
+    catch(err){destroyed=true;if(hasDocVis)document.removeEventListener('visibilitychange',onVisibilityRefresh);if(hasWinFocus)window.removeEventListener('focus',onFocusRefresh);agentBridge?.dispose();clearTimeout(timer);store.destroy();root.remove();legacy.forEach(e=>e.hidden=false);document.body.classList.remove('patrimonial-native');throw err;}
+    return {store,destroy(){persist();destroyed=true;if(hasDocVis)document.removeEventListener('visibilitychange',onVisibilityRefresh);if(hasWinFocus)window.removeEventListener('focus',onFocusRefresh);agentBridge?.dispose();clearTimeout(timer);store.destroy();root.remove();legacy.forEach(e=>e.hidden=false);document.body.classList.remove('patrimonial-native');},clearCache(){removeCache(store.id);}};
   }
   return {Store,validate,validateReceipts,assertWriteClaimActive,createAuthorizedPatrimonialWriter,fenceWriteClaim,isWriteClaimFenced,clearWriteClaimFence,MAX_AGENT_RECEIPTS,mount,cached,saveCache,removeCache};
 });

@@ -312,7 +312,7 @@
   if(claimChecker&&typeof store.isClaimActive!=='function')store.isClaimActive=claimChecker;
   if(typeof now==='function'&&store.now===Date.now)store.now=now;
   let nonce=null,disposed=false,busy=false;
-  function send(payload){if(nonce&&!disposed)win.parent.postMessage({type:'yod:ppp:state',version:1,nonce,...payload},hostOrigin);}
+  function send(payload){if(nonce&&!disposed)win.parent.postMessage({type:'yod:ppp:state',version:1,contract_version:'ppp-bridge-v1',nonce,...payload},hostOrigin);}
   function publish(replay=true){const value=snapshot(store,labelFor);if(value)send({board:value});if(replay&&!busy)for(const receipt of store.readyReceipts?.()||[])send({receipt:{ok:true,...receipt}});}
   async function receive(e){
    if(disposed||e.origin!==hostOrigin||e.source!==win.parent)return;
