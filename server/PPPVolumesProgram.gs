@@ -106,7 +106,8 @@ var PPPVolumesProgram = (function () {
         if (!ledger || ledger.getSheetId() !== commit.ledger_sheet_id || !Number.isInteger(commit.ledger_row) || commit.ledger_row < 2) fail('operation_marker_mismatch');
         var row = ledger.getRange(commit.ledger_row, 1, 1, 7).getValues()[0];
         if (row[0] !== commit.request_id || row[1] !== ctx.caso_id || row[2] !== ctx.scenario_id || row[3] !== ctx.actor || row[3] !== commit.actor || row[5] !== commit.payload_hash || row[6] !== 'pending') fail('operation_marker_mismatch');
-        update(ledger, commit.ledger_row, 7, [['applied']]);
+        var appliedProof = { schema: 1, request_id: commit.request_id, caso_id: ctx.caso_id, escenario_id: ctx.scenario_id, actor: ctx.actor, base_revision: row[4], payload_hash: commit.payload_hash, desired_hash: hooks.hash(PPPVolumes.stable(desired)) };
+        update(ledger, commit.ledger_row, 7, [['applied', '', JSON.stringify(appliedProof)]]);
       }
       return requests;
     }

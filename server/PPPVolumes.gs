@@ -169,8 +169,35 @@ var PPPVolumes = (function () {
       host.flush();
       return { sheet: sheet, row: sheet.getLastRow(), value: row };
     }
+    function timingSafeEqualHex(a, b) {
+      if (typeof a !== 'string' || typeof b !== 'string' || a.length !== b.length || a.length === 0) return false;
+      var diff = 0;
+      for (var i = 0; i < a.length; i++) diff |= (a.charCodeAt(i) ^ b.charCodeAt(i));
+      return diff === 0;
+    }
+    function historicalCollectionFromDrivers(desired) {
+      var defs = DEFINITIONS;
+      return {
+        schema: 2,
+        count: desired.count,
+        shared_allocation_mode: desired.shared_allocation_mode,
+        volumes: desired.volumes.map(function (row) {
+          var values = {};
+          defs.forEach(function (d) { values[d[0]] = d[5] ? null : row.values[d[0]]; });
+          return { id: row.id, values: values };
+        })
+      };
+    }
+    function validAppliedProof(op, desired) {
+      if (!op || !op.value || op.value[6] !== 'applied' || !op.value[8]) return false;
+      var proof;
+      try { proof = JSON.parse(op.value[8]); } catch (e) { return false; }
+      if (!plain(proof) || proof.schema !== 1) return false;
+      if (proof.request_id !== op.value[0] || proof.caso_id !== op.value[1] || proof.escenario_id !== op.value[2] || proof.actor !== op.value[3] || proof.base_revision !== op.value[4] || proof.payload_hash !== op.value[5]) return false;
+      return proof.desired_hash === host.hash(stable(desired));
+    }
     function validateAgentWriteClaim(d, ctx, id) {
-      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || /^board-/.test(String(id.request_id || '')));
+      var isAgent = !!(d.write_claim || d.claim_id !== undefined || d.execution_id !== undefined || d.claim_state !== undefined || d.claim_expires_at !== undefined || d.claim_signature !== undefined || (plain(d.write_claim) && d.write_claim.claim_signature !== undefined) || d.worker_key !== undefined || ctx.worker_key !== undefined || ctx.require_signed_claim === true || ctx.is_agent === true || /^board-/.test(String(id.request_id || '')));
       if (!isAgent) return null;
       var wc = plain(d.write_claim) ? d.write_claim : d;
       if (wc.claim_state !== 'reserved') fault('human_approval_unverified');
@@ -186,9 +213,27 @@ var PPPVolumes = (function () {
       if (!isFinite(expMs)) fault('human_approval_unverified');
       var nowMs = Date.parse(now());
       if (!isFinite(nowMs) || nowMs >= expMs) fault('write_claim_expired');
+      var sig = typeof wc.claim_signature === 'string' ? wc.claim_signature : (typeof d.claim_signature === 'string' ? d.claim_signature : '');
+      var mutHash = typeof wc.mutation_hash === 'string' ? wc.mutation_hash : (typeof d.mutation_hash === 'string' ? d.mutation_hash : '');
+      var enforceSig = !!(typeof host.verifyClaimSignature === 'function' || typeof host.hmacSha256Hex === 'function' || ctx.worker_key || ctx.require_signed_claim === true || wc.claim_signature !== undefined || d.claim_signature !== undefined);
+      if (enforceSig) {
+        if (!/^[a-f0-9]{64}$/.test(sig)) fault('write_claim_signature_invalid');
+        var desiredNorm = normalize(d.volumes, false);
+        var expectedMutHash = host.hash(stable(desiredNorm));
+        if (mutHash && mutHash !== expectedMutHash) fault('payload_hash_mismatch');
+        var sigPayload = 'yod-wclaim-v1.' + stable({ base_revision: d.revision_esperada, caso_id: id.caso_id, claim_expires_at: expIso, claim_id: claimId, escenario_id: id.escenario_id, execution_id: executionId, mutation_hash: expectedMutHash, payload_hash: proposalHash, proposal_id: id.request_id });
+        if (typeof host.verifyClaimSignature === 'function') {
+          if (host.verifyClaimSignature(sigPayload, sig, ctx) !== true) fault('write_claim_signature_invalid');
+        } else if (typeof host.hmacSha256Hex === 'function' && ctx.worker_key) {
+          if (!timingSafeEqualHex(host.hmacSha256Hex(ctx.worker_key, sigPayload), sig)) fault('write_claim_signature_invalid');
+        } else {
+          fault('write_claim_signature_invalid');
+        }
+        mutHash = expectedMutHash;
+      }
       var priorFence = findFence(ctx.ss, claimId, executionId);
       if (priorFence && priorFence.value[8] === 'fenced') fault('write_claim_fenced');
-      return { claim_id: claimId, execution_id: executionId, request_id: id.request_id, caso_id: id.caso_id, escenario_id: id.escenario_id, actor: ctx.actor, base_revision: d.revision_esperada, payload_hash: proposalHash, claim_expires_at: expIso };
+      return { claim_id: claimId, execution_id: executionId, request_id: id.request_id, caso_id: id.caso_id, escenario_id: id.escenario_id, actor: ctx.actor, base_revision: d.revision_esperada, payload_hash: proposalHash, claim_expires_at: expIso, claim_signature: sig || null, mutation_hash: mutHash || null };
     }
     function opUpdate(op, revision, receipt) {
       op.value[6] = 'confirmed'; op.value[7] = revision; op.value[8] = JSON.stringify(receipt); op.value[12] = now();
@@ -233,22 +278,44 @@ var PPPVolumes = (function () {
       if (receipt && !same(model.volumes_by_scenario[receipt.escenario_id], receipt.volumes)) fault('invalid_receipt_readback');
       if (receipt) model.volume_receipt = receipt; return model;
     }
-    function finish(ctx, op) {
+    function finish(ctx, op, allowSupersededRecovery) {
       var fresh = op.sheet.getRange(op.row, 1, 1, OP_HEADERS.length).getValues()[0];
       if (!same(fresh.slice(0, 6), op.value.slice(0, 6))) fault('operation_marker_mismatch');
       op.value = fresh;
       // Equality alone cannot prove this request committed. The applied marker
       // must have committed atomically with drivers/IDs/count in the same batch.
       if (fresh[6] !== 'applied') return { ok: false, error: 'operation_pending', request_id: fresh[0] };
-      var desired = normalize(JSON.parse(op.value[10]), false), actual = normalize(host.readCollection(ctx, op.value[2]), true);
-      if (!same(project(actual), desired)) return { ok: false, error: 'operation_pending', request_id: op.value[0] };
+      var desired = normalize(JSON.parse(op.value[10]), false);
+      var actualRaw = host.readCollection(ctx, op.value[2]);
+      var actual = actualRaw ? normalize(actualRaw, true) : null;
       var revision = host.revision(ctx.ss);
+      var matchesDesired = actual && same(project(actual), desired);
+      if (!matchesDesired) {
+        if (!allowSupersededRecovery || !validAppliedProof(op, desired)) {
+          return { ok: false, error: 'operation_pending', request_id: op.value[0] };
+        }
+        var historical = historicalCollectionFromDrivers(desired);
+        var histReceipt = { request_id: op.value[0], caso_id: ctx.caso_id, escenario_id: op.value[2], base_revision: op.value[4], result_revision: revision, volumes: historical, calculated: false, recovered_superseded: true };
+        var histResult = response(ctx, histReceipt);
+        host.audit({ action: 'sheet-volumes', actor: op.value[3], caso_id: ctx.caso_id, escenario_id: op.value[2], request_id: op.value[0], base_revision: op.value[4], result_revision: revision, before: JSON.parse(op.value[9]), after: historical, state: 'confirmed', recovered_superseded: true });
+        opUpdate(op, revision, histReceipt);
+        var hFence = findFenceByRequest(ctx.ss, op.value[0]);
+        if (hFence && hFence.value[8] === 'active') {
+          hFence.value[8] = 'confirmed';
+          hFence.sheet.getRange(hFence.row, 1, 1, FENCE_HEADERS.length).setValues([hFence.value]);
+          host.flush();
+        }
+        return histResult;
+      }
       // The host verifies current native formula hashes, protected cells, explicit
       // typology reconciliation, shared allocations and monthly parity sentinels.
       var calculated = typeof host.validateCalculation === 'function' && host.validateCalculation(ctx, actual) === true;
       var receipt = { request_id: op.value[0], caso_id: ctx.caso_id, escenario_id: op.value[2], base_revision: op.value[4], result_revision: revision, volumes: actual, calculated: calculated };
       var result = response(ctx, receipt);
-      if (!result.ok || result.volume_receipt_status === 'superseded') fault('revision_changed');
+      if (!result.ok || result.volume_receipt_status === 'superseded') {
+        if (!allowSupersededRecovery || !validAppliedProof(op, desired)) fault('revision_changed');
+        receipt.recovered_superseded = true;
+      }
       host.audit({ action: 'sheet-volumes', actor: op.value[3], caso_id: ctx.caso_id, escenario_id: op.value[2], request_id: op.value[0], base_revision: op.value[4], result_revision: revision, before: JSON.parse(op.value[9]), after: actual, state: 'confirmed' });
       opUpdate(op, revision, receipt);
       var fenceEntry = findFenceByRequest(ctx.ss, op.value[0]);
@@ -337,7 +404,7 @@ var PPPVolumes = (function () {
         }
         throw e;
       }
-      host.flush(); return finish(ctx, op);
+      host.flush(); return finish(ctx, op, false);
     }); }
     function receipt(d) { return guarded(function () {
       var id = requestIdentity(d), ctx = context(d, 'read'), op = opFind(ctx.ss, id, ctx.actor);
@@ -345,7 +412,7 @@ var PPPVolumes = (function () {
       if (op.value[6] === 'confirmed') return response(ctx, JSON.parse(op.value[8]));
       if (op.value[6] === 'rejected') return rejected(op);
       if (op.value[6] === 'expired_before_write') return { ok: false, error: 'write_claim_expired', request_id: op.value[0], volume_operation_status: 'expired_before_write' };
-      return finish(ctx, op); // readback only, no driver write
+      return finish(ctx, op, true); // readback only, no driver write
     }); }
     function reconcileClaim(d) { return guarded(function () {
       if (!plain(d)) fault('invalid_payload');
@@ -383,7 +450,7 @@ var PPPVolumes = (function () {
           return Object.assign({}, baseReply, { status: 'applied', applied: true, result_revision: rev });
         }
         if (op.value[6] === 'applied') {
-          var settled = finish(ctx, op);
+          var settled = finish(ctx, op, true);
           if (settled && settled.ok === true && settled.volume_receipt && settled.volume_receipt.result_revision) {
             return Object.assign({}, baseReply, { status: 'applied', applied: true, result_revision: settled.volume_receipt.result_revision });
           }

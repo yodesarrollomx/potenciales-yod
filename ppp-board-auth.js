@@ -8,7 +8,8 @@
   'use strict';
 
   const PROTOCOL_VERSION = 1;
-  const DEFAULT_TIMEOUT_MS = 15000;
+  const DEFAULT_TIMEOUT_MS = 65000;
+  const MAX_TIMED_OUT_RPCS = 64;
   const SAFE_REFERRER_RE = /^\/yod-portal\/despacho3d\//;
   const OFFICIAL_CLOUDFLARE_HOST_ORIGIN = 'https://yod-portal.pages.dev';
   const SAFE_CF_REFERRER_RE = /^\/(?:despacho3d\/.*)?$/;
@@ -96,10 +97,19 @@
     const rpcTimeoutMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : DEFAULT_TIMEOUT_MS;
     const activeClaims = new Map();
     const pendingRpcs = new Map();
+    const timedOutRpcs = new Map();
     const localFencedClaims = new Set();
     const localFencedExecutions = new Set();
     let rpcSeq = 0;
     let disposed = false;
+
+    function recordTimedOutRpc(rpcId, executionId) {
+      if (timedOutRpcs.size >= MAX_TIMED_OUT_RPCS) {
+        const oldest = timedOutRpcs.keys().next().value;
+        if (oldest !== undefined) timedOutRpcs.delete(oldest);
+      }
+      timedOutRpcs.set(rpcId, { execution_id: executionId, at: nowFn() });
+    }
 
     function nextRpcId() {
       rpcSeq += 1;
@@ -256,10 +266,20 @@
       }
 
       if (data.type === 'yod:ppp:verify-approval-result') {
-        if (typeof data.rpc_id !== 'string' || !pendingRpcs.has(data.rpc_id)) return;
+        if (typeof data.rpc_id !== 'string') return;
+        if (timedOutRpcs.has(data.rpc_id)) {
+          const timedOut = timedOutRpcs.get(data.rpc_id);
+          timedOutRpcs.delete(data.rpc_id);
+          const lateClaimId = typeof data.result?.claim_id === 'string' && data.result.claim_id.trim() ? data.result.claim_id.trim() : null;
+          const lateExecId = (typeof data.result?.execution_id === 'string' && data.result.execution_id.trim() ? data.result.execution_id.trim() : null) || timedOut.execution_id;
+          fenceClaim(lateClaimId, lateExecId);
+          return;
+        }
+        if (!pendingRpcs.has(data.rpc_id)) return;
         const pending = pendingRpcs.get(data.rpc_id);
         pendingRpcs.delete(data.rpc_id);
         clearTimeout(pending.timer);
+        if (pending.cleanupAbort) pending.cleanupAbort();
         try {
           const verified = validateReturnedClaim(data.result, pending.req);
           activeClaims.set(verified.claim_id, {
@@ -289,7 +309,7 @@
       win.addEventListener('beforeunload', onUnload);
     }
 
-    async function verifyAuthorization(req) {
+    async function verifyAuthorization(req, opts = {}) {
       const hostOrigin = resolveTrustedHostOrigin(win);
       if (disposed || !hostOrigin) {
         throw Error('human_approval_unverified');
@@ -298,18 +318,41 @@
       if (!cleanReq) {
         throw Error('human_approval_unverified');
       }
+      if (opts?.signal?.aborted) {
+        fenceClaim(null, cleanReq.execution_id);
+        throw Error('write_claim_fenced');
+      }
       if (localFencedExecutions.has(cleanReq.execution_id) || globalThis.YODWriteClaimFence?.isFenced?.({ execution_id: cleanReq.execution_id }) === true) {
         throw Error('write_claim_fenced');
       }
       const rpcId = nextRpcId();
       const targetCaseId = cleanReq.board_case_id || cleanReq.case_id;
       return new Promise((resolve, reject) => {
+        let cleanupAbort = null;
+        const signal = opts?.signal;
         const timer = setTimeout(() => {
           if (!pendingRpcs.has(rpcId)) return;
           pendingRpcs.delete(rpcId);
+          if (cleanupAbort) cleanupAbort();
+          recordTimedOutRpc(rpcId, cleanReq.execution_id);
+          localFencedExecutions.add(cleanReq.execution_id);
+          getClaimFenceRegistry().fence(null, cleanReq.execution_id);
           reject(Error('human_approval_unverified'));
         }, rpcTimeoutMs);
-        pendingRpcs.set(rpcId, { req: cleanReq, resolve, reject, timer });
+        if (signal && typeof signal.addEventListener === 'function') {
+          const onAbort = () => {
+            if (!pendingRpcs.has(rpcId)) return;
+            clearTimeout(timer);
+            pendingRpcs.delete(rpcId);
+            cleanupAbort = null;
+            recordTimedOutRpc(rpcId, cleanReq.execution_id);
+            fenceClaim(null, cleanReq.execution_id);
+            reject(Error('write_claim_fenced'));
+          };
+          signal.addEventListener('abort', onAbort, { once: true });
+          cleanupAbort = () => { try { signal.removeEventListener('abort', onAbort); } catch {} cleanupAbort = null; };
+        }
+        pendingRpcs.set(rpcId, { req: cleanReq, resolve, reject, timer, get cleanupAbort() { return cleanupAbort; } });
         try {
           win.parent.postMessage({
             type: 'yod:ppp:verify-approval',
@@ -322,6 +365,7 @@
         } catch {
           clearTimeout(timer);
           pendingRpcs.delete(rpcId);
+          if (cleanupAbort) cleanupAbort();
           reject(Error('human_approval_unverified'));
         }
       });
@@ -330,6 +374,7 @@
     function dispose() {
       if (disposed) return;
       fenceAll();
+      timedOutRpcs.clear();
       disposed = true;
       if (listenersAttached && typeof win.removeEventListener === 'function') {
         win.removeEventListener('message', onMessage);

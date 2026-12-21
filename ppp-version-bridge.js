@@ -352,7 +352,7 @@
      throw Error(auth?.error==='board_changed'?'conflicto_revision':auth?.error||'human_approval_unverified');
     }
     const claimExpiresMs=Date.parse(auth.claim_expires_at);
-    const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:proposal.request_id,proposal_id:proposal.request_id,receipt_id:approval.receipt_id,case_id:proposal.case_id,board_case_id:saved.caseId,scenario_id:proposal.scenario_id,action:'ppp_apply_native_volumes',base_version:baseVersion,payload_hash:localHash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at};
+    const writeClaim={claim_id:auth.claim_id,execution_id:executionId,request_id:proposal.request_id,proposal_id:proposal.request_id,receipt_id:approval.receipt_id,case_id:proposal.case_id,board_case_id:saved.caseId,scenario_id:proposal.scenario_id,action:'ppp_apply_native_volumes',base_version:baseVersion,payload_hash:localHash,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,...(typeof auth.claim_signature==='string'&&auth.claim_signature?{claim_signature:auth.claim_signature}:{}),...(typeof auth.mutation_hash==='string'&&auth.mutation_hash?{mutation_hash:auth.mutation_hash}:{})};
 
     // 5. Immediate pre-write TOCTOU, H-02 boundary, and H-01B mandatory fencing re-check AFTER await verifier(...) before calling applyVolumes.
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
@@ -375,7 +375,7 @@
     if(typeof volumeContract?.assertWriteClaimActive==='function')volumeContract.assertWriteClaimActive(writeClaim,{now,isClaimActive:claimChecker,requireFenceChecker});
     consumedReceipts.set(approval.receipt_id,{request_id:proposal.request_id,payload_hash:localHash,fingerprint});
     volumeRequests.set(proposal.request_id,{fingerprint,receipt_id:approval.receipt_id,claim_id:auth.claim_id,execution_id:executionId});
-    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,proposal_id:proposal.request_id,payload_hash:localHash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,write_claim:copy(writeClaim),reconcile:false,write_allowed:true,human_approval:copy(approval)});
+    const ack=await applyVolumes({context:{verified:true,ready:true,model_type:'vertical',case_id:originalCase,scenario_id:proposal.scenario_id,revision:proposal.revision,native_collection:copy(saved.volumes[defended]),native_capability:copy(saved.volumeCapability)},volumes,request_id:proposal.request_id,proposal_id:proposal.request_id,payload_hash:localHash,claim_id:auth.claim_id,execution_id:executionId,claim_state:auth.claim_state,claim_expires_at:auth.claim_expires_at,...(typeof auth.claim_signature==='string'&&auth.claim_signature?{claim_signature:auth.claim_signature}:{}),...(typeof auth.mutation_hash==='string'&&auth.mutation_hash?{mutation_hash:auth.mutation_hash}:{}),write_claim:copy(writeClaim),reconcile:false,write_allowed:true,human_approval:copy(approval)});
     if(disposed||saved?.caseId!==originalCase||nonce!==originalNonce||binding!==originalBinding)return;
     settleAck(ack,proposal,volumes,originalCase,send);
    }catch(error){send({ok:false,request_id:proposal?.request_id,error:error.message||'propuesta_invalida'});}
