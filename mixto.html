@@ -1674,7 +1674,7 @@
   document.querySelectorAll('.overlay').forEach(o=>o.addEventListener('click',e=>{if(e.target===o)cerrarOverlays()}));
   window.addEventListener('online',()=>{if(sheetModel){sheetFailure=false;flushSheetSync();}else drenarCola();});setInterval(drenarCola,25000);
   setInterval(()=>{if(sheetModel&&!sheetPending&&!sheetBusy&&!document.hidden)reloadSheetModel();},45000);
-  let lastFocusReloadAt=0;
+  let lastFocusReloadAt=Date.now();
   function refreshOnFocus(){if(!sheetModel||sheetPending||sheetBusy||document.hidden)return;const now=Date.now();if(now-lastFocusReloadAt<5000)return;lastFocusReloadAt=now;reloadSheetModel();}
   document.addEventListener('visibilitychange',()=>{if(!document.hidden)refreshOnFocus();});
   window.addEventListener('focus',refreshOnFocus);

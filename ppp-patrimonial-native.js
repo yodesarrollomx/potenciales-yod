@@ -326,8 +326,8 @@
       root.querySelector('#pnCaseNotes').oninput=e=>{metadataDraft.notas_caso=e.target.value;persist();};
       persist();
     }
-    let lastFocusRefreshAt=0;
-    const onFocusRefresh=()=>{if(destroyed||store.busy||store.dirty()||document.hidden)return;const ts=now();if(ts-lastFocusRefreshAt<5000)return;lastFocusRefreshAt=ts;void store.refresh();};
+    let lastFocusRefreshAt=now();
+    const onFocusRefresh=()=>{if(destroyed||compact||store.busy||store.dirty()||document.hidden)return;const ts=now();if(ts-lastFocusRefreshAt<5000)return;lastFocusRefreshAt=ts;void store.refresh();};
     const onVisibilityRefresh=()=>{if(!document.hidden)onFocusRefresh();};
     const hasDocVis=typeof document!=='undefined'&&typeof document.addEventListener==='function';
     const hasWinFocus=typeof window!=='undefined'&&typeof window.addEventListener==='function';
