@@ -3,6 +3,7 @@
   "proposal_id": "CHG-ARBOL-PPP-20261123",
   "summary": "Olas I, J y K (remediación adversarial M18 · PPP): timeout de 65 s en ppp-board-auth.js, recuperación superseded de appliedProof, candados de escenario congelado, HMAC de write-claim, modo: 'red' en portero.js, timeout 45 s en apiPost de los 5 motores, linaje y request_id estable en mixto.html, refresco debounced visibilitychange/focus en mixto.html y ppp-patrimonial-native.js, contract_version: 'ppp-bridge-v1' en los 3 puentes, bump versiones.json a 20261220-m18-ola-i y suite de regresión Ola I-J-K cableada en verificar-ppp.yml.",
   "components": [
+    "GAS-PORTERO",
     "SYS-POTENCIALES",
     "SYS-CONTROL",
     "SYS-ARBOL-PPP",
