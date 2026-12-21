@@ -1081,7 +1081,7 @@
     const q=new URLSearchParams(Object.assign({k:clave,tipo:NUBE.TIPO},params)),controller=new AbortController(),timer=setTimeout(()=>controller.abort(),25000);
     try{const response=await fetch(NUBE.ENDPOINT+'?'+q.toString(),{signal:controller.signal,credentials:'omit',cache:'no-store'});if(!response.ok){const error=Error('http_error');error.httpStatus=response.status;throw error;}try{return await response.json();}catch{throw Error('invalid_response');}}
     catch(error){if(controller.signal.aborted)throw Error('timeout');throw error;}finally{clearTimeout(timer);}};
-    if(params&&params.recurso==='caso')return _once();
+    if(params&&(params.recurso==='caso'||params.recurso==='sheet-intake'||params.recurso==='sheet-stages-receipt'))return _once();
     const _auth=e=>['clave','liga','expirado','revocado','sin_sesion','unauthorized','forbidden'].includes(String(e||'').trim().toLowerCase());
     const _trans=j=>!j||(j.ok===false&&['lock_busy','servidor','ocupado','timeout','tiempo_agotado','unavailable','no_disponible'].includes(String(j.error||'').trim().toLowerCase()));
     const _t0=Date.now(),_max=45000,_waits=[1200,2500];

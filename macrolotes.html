@@ -1791,6 +1791,7 @@
   function apiGet(params){const q=new URLSearchParams(Object.assign({k:clave,tipo:NUBE.TIPO},params)),C=window.YodCargador;
     const cargador=!!(C&&C.v&&!C.legacy)&&params.recurso==='lista'&&!apiGet.lista&&navigator.onLine!==false&&clave===localStorage.getItem(LS.clave)&&(apiGet.lista=true);
     if(cargador)return C.ppp.get(NUBE.ENDPOINT,Object.fromEntries(q),{recurso:'lista',timeoutMs:360000}).then(r=>r.json());
+    if(params&&(params.recurso==='sheet-intake'||params.recurso==='sheet-stages-receipt'))return fetch(NUBE.ENDPOINT+'?'+q.toString()).then(r=>r.json());
     const _legacy=()=>{return fetch(NUBE.ENDPOINT+'?'+q.toString()).then(r=>r.json())};void _legacy;
     const _auth=e=>['clave','liga','expirado','revocado','sin_sesion','unauthorized','forbidden'].includes(String(e||'').trim().toLowerCase());
     const _trans=j=>!j||(j.ok===false&&['lock_busy','servidor','ocupado','timeout','tiempo_agotado','unavailable','no_disponible'].includes(String(j.error||'').trim().toLowerCase()));
