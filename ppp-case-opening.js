@@ -18,7 +18,10 @@
   const kind=authErrors.has(code)?'authorization':code==='board'?'permission':code==='modelo_invalido'||code==='invalid_model'?'validation':code==='timeout'||code==='tiempo_agotado'?'timeout':code==='network'?'network':error?.fromServer||['servidor','lock_busy','http_error','invalid_response','no_disponible'].includes(code)?'server':'unknown';
   const validation=code==='modelo_invalido'?safeValidation(error?.validation):null;
   const httpStatus=code==='http_error'&&Number.isInteger(error?.httpStatus)&&error.httpStatus>=400&&error.httpStatus<=599?error.httpStatus:null;
-  return {code,kind,retryable:transientErrors.has(raw)||error instanceof TypeError||error?.name==='AbortError',...(validation?{validation}:{}),...(httpStatus?{http_status:httpStatus}:{})};
+  const httpAuth=httpStatus===401||httpStatus===403;
+  const effectiveKind=httpAuth?'authorization':kind;
+  const retryable=code==='http_error'?(httpStatus===null||httpStatus>=500||httpStatus===408||httpStatus===429):(transientErrors.has(raw)||error instanceof TypeError||error?.name==='AbortError');
+  return {code,kind:effectiveKind,retryable,...(validation?{validation}:{}),...(httpStatus?{http_status:httpStatus}:{})};
  }
  function describe(value,labelFor=id=>id){
   const {phase,error}=value,validation=safeValidation(value.validation);
