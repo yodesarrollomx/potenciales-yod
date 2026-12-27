@@ -90,7 +90,7 @@
   function install(){
     const bar=barra.querySelector('.as-fila');
     if(bar && !bar.querySelector('.dc-launch') && !bar.querySelector('[data-reintentar-columna]')){
-      const b=btn('Decisión',()=>open(0),'as-btn dc-launch');
+      const b=btn('Decisión',()=>open(0),'dc-launch');
       b.setAttribute('aria-haspopup','dialog');b.title='Fondeo, escenarios y expediente';
       (bar.querySelector('.as-origen')||bar.querySelector('.as-estado'))?.after(b);
       summary();
