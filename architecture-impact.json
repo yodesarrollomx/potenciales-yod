@@ -1,7 +1,7 @@
 {
   "model_revision": "2026-12-19.m18-v2.1",
   "proposal_id": "CHG-ARBOL-PPP-20261123",
-  "summary": "Ampliación de la vista previa del Árbol PPP existente. Con la definición del Maestro y el plan activo, presenta fondeo, sensibilidad, caja, reparto y expediente por versión. No modifica los contratos de guardado ni la autenticación. Las sensibilidades respetan la prioridad del presupuesto y ritmo global directos. La pantalla orienta hacia la pregunta que falta. En móvil el acceso se agrupa con el estado del libro, separado de las acciones del proyecto. Si E-15 sigue abierta, las alternativas del catálogo se simulan por separado y sin reparto.",
+  "summary": "Ajuste de contraste en la cifra de fondeo y el mes crítico. Se aísla el fondo del tema de YOD en la ventana Decisión. Los cálculos y datos permanecen intactos.",
   "components": [
     "SYS-ARBOL-PPP",
     "SYS-POTENCIALES",
@@ -12,7 +12,7 @@
     "node scripts/versiones.cjs --check",
     "node --check arbol-ppp/decision.js",
     "node --test arbol-ppp/pruebas/decision.test.cjs",
-    "Verificar en el árbol las decisiones locales, el cambio de proyecto, las alertas y la ausencia de escrituras automáticas."
+    "Verificar contraste blanco sobre verde en la apertura de Decisión y al entrar en Caja con el marco de YOD activo."
   ],
-  "rollback": "Revertir el cambio de interfaz mediante revisión. No borrar filas ni restaurar datos de planes. Las reglas compatibles del Maestro se revisan de forma independiente."
+  "rollback": "Revertir únicamente la corrección de estilo del panel. No modificar el libro ni los planes."
 }
