@@ -141,9 +141,16 @@
   const flash=(x,k)=>x===base&&num(x[k])&&num(prev?.[k])&&Math.abs(x[k]-prev[k])>.0001?('Cambio '+(x[k]>prev[k]?'+':'')+m(x[k]-prev[k])):'';
   function overview(a){
     if(a.mezcla)note(a.mezcla);
+    if(a===base && !barra.querySelector('.as-estado.libro'))note('Usando la definición local. Al conectar con el Maestro se volverá a calcular el proyecto.','warn');
     if(num(a.rentaAnual))metrics([['Renta anual',m(a.rentaAnual)],['Valor capitalizado',m(a.rentaValor)],['Tasa',pc(a.rentaTasa)],['Rendimiento / costo',pc(a.rentaRinde)]]);
     else metrics([['Fondeo máximo',m(a.pico),[mes(a.mesPico),flash(a,'pico')].filter(Boolean).join(' · '),'hero'],['Banco máximo',m(a.banco),num(a.linea)?'Línea teórica '+m(a.linea):'Según el plan'],['Preventa firmada',m(a.preventa),n(a.firmas)+' de '+n(a.unidades)+' uds. estimadas'],['Cobrado antes de obra',m(a.cobrado),'Por cobrar '+m(a.pendiente)],['Margen sobre costo',pc(a.margen),'Meta '+pc(a.meta),num(a.margen)&&num(a.meta)&&a.margen<a.meta?'bad':''],['Resultado tras fondeo',m(a.resultado),flash(a,'resultado')||'Antes de ajuste fiscal',a.resultado<0?'bad':'']]);
-    if(a.avisos.length)note([...new Set(a.avisos)].join(' '),'warn');
+    const missing=a===base?res.nodos.filter(x=>(res.abiertas||[]).includes(x.id)&&!x.oculto):[];
+    const context=a===base?res.nodos.filter(v=>!v.oculto && /^FN-(?:5[3-6]|59|6[0-3])$/.test(v.id)&&typeof v.valor==='string').map(v=>v.titulo+' · '+v.valor):[];
+    const info=[...context,...a.avisos.filter(x=>!missing.length||!x.startsWith('Completa la superficie'))];
+    if(info.length)note([...new Set(info)].join(' '),'warn');
+    if(missing.length){
+      title('Completar para calcular');edits(missing.map(v=>v.id));
+    }
     const links=el('div','dc-tags');[1,2,3,5].forEach(i=>links.append(btn(i===5?'Expediente · '+revision.pendientes+' pendientes':pages[i],()=>go(i))));main.append(links);
     title('Programa y objetivo');
     lines([['Venta proyectada',m(a.ventas)],['Costo con terreno',m(a.costo)],['Valor del suelo',m(a.tierra)],['Inicio de obra',mes(a.inicio)],['Plazo en meses',n(a.plazo)],['Pruebas del motor',a.pruebas||'Pendiente']]);
@@ -180,7 +187,7 @@
     if(total===1)note('Esta combinación de usos aún no cuenta con sensibilidad comparable. Completa el programa para activar las corridas.');
   }
   function cash(a){
-    if(!a.ok){note(a.avisos.join(' ')||'Completa el calendario y las fuentes para abrir la caja.','warn');return;}
+    if(!a.ok){note(a.avisos.join(' ')||'Completa el calendario y las fuentes para abrir la caja.','warn');edits(res.abiertas||[]);return;}
     metrics([['Mes crítico',mes(a.mesPico),m(a.pico)+' de fondeo','hero'],['Caja mínima al pico',m(a.reservaPico)],['Cobro hasta el pico',m(a.cobrosPico)],['Egresos hasta el pico',m(a.egresosPico),'Sin costo del banco']]);
     const f=a.flujo,v=f.ajeno;
     const bars=el('div','dc-bars');bars.setAttribute('aria-label','Fondeo por mes');
@@ -270,7 +277,7 @@
   }
   function records(){
     const a=revision;
-    metrics([['Por revisar',a.pendientes+' / '+a.total],['Con sustento',n(a.sustentados)],['Excluidos',n(a.excluidos)],['Vencidos',n(a.vencidos)]]);
+    metrics([['Por revisar',a.pendientes+' / '+a.total],['Validados',n(a.sustentados-a.excluidos)],['Excluidos',n(a.excluidos)],['Vencidos',n(a.vencidos)]]);
     note('El control corresponde al plan activo. Indica el municipio en Real vs. plan. Registra solo referencias de evidencia. Las revisiones son locales a esta pestaña y se vuelven a evaluar al cambiar los factores.');
     const alerts=el('details');alerts.append(el('summary','',a.alertas.length+' alertas y avisos'));
     for(const v of a.alertas)alerts.append(btn(v.id+' · '+v.texto,()=>{stage=filter=query='';panelId=v.id;render();main.querySelector('.dc-item[open]')?.scrollIntoView({block:'center'});},'dc-alert'));

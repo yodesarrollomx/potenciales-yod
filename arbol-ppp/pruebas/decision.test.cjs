@@ -51,3 +51,12 @@ test('la integración se instala antes del montaje y no introduce escrituras de 
     assert.doesNotMatch(fs.readFileSync(require.resolve('../'+s),'utf8'),/\b(?:fetch|eval|XMLHttpRequest|sendBeacon|localStorage)\b/);
   }
 });
+test('respeta un presupuesto y un ritmo directos al simular sin cambiar la versión',async()=>{
+  const q=ejemplo();q.datos={'C-06':72000000,'K-03':2};
+  const antes=JSON.stringify(q),lista=await P.escenarios(motor,def,q);
+  const costo=lista.find(x=>x.id==='obra'),ritmo=lista.find(x=>x.id==='ritmo');
+  assert.equal(costo.ok,true);assert.equal(ritmo.ok,true);
+  cerca(costo.valores['C-07'].valor,79200000);cerca(ritmo.valores['K-03'].valor,1.5);
+  assert.ok(costo.costo>lista[0].costo);assert.ok(ritmo.inicio>lista[0].inicio);
+  assert.equal(JSON.stringify(q),antes);
+});

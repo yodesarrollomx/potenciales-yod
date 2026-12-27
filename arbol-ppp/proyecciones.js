@@ -16,9 +16,12 @@
     campos.forEach(k => { x[k] = null; });
     return x;
   }
+  // Son datos directos del programa, deliberadamente ocultos en el dibujo del árbol.
+  const esDirecto=id=>id==='C-06' || id==='K-03';
+  const cifra=x=>Number(x.toFixed(6)).toLocaleString('es-MX',{maximumFractionDigits:6});
   function proyecto(row, id) {
     const a = row.valores[id];
-    return a && a.visible && a.valor != null ? a.valor : null;
+    return a && (a.visible || (esDirecto(id) && a.clase==='dato')) && a.valor != null ? a.valor : null;
   }
   function productos(row) {
     const v = id => proyecto(row,id);
@@ -94,6 +97,9 @@
     const z=r.paquete, salida=z.v||{}, v=k=>proyecto(a,k), mm=k=>n(v(k))?v(k)/1e6:null;
     const f=z.flujo && z.flujo.filas || {}, M=z.flujo && z.flujo.meses || 0;
     a.tipo=z.plan && z.plan.tipo || v('DS-01') || '';
+    if(n(v('C-06')))a.avisos.push('El costo directo C-06 de $'+cifra(v('C-06'))+' MXN tiene prioridad sobre los costos unitarios y el ajuste de obra.');
+    if(n(v('K-03')))a.avisos.push('El ritmo global K-03 de '+cifra(v('K-03'))+' unidades al mes tiene prioridad sobre los ritmos por producto.');
+    if(n(v('E-17')) && n(v('PT-03')) && v('PT-03')>v('E-17')+.01) a.avisos.push('El programa excede la cabida en '+cifra(v('PT-03')-v('E-17'))+' m². Ajusta las áreas por producto antes de aceptar el presupuesto.');
     a.productos=productos(a);
     a.mezcla=a.productos.map(p=>(n(p.unidades)?p.unidades+' × ':'')+p.nombre+(p.destino?' · '+p.destino:'')).join(' / ');
     a.descripcion = a.mezcla || 'Programa por definir';
@@ -195,9 +201,12 @@
       }
       return Object.keys(changes).length?changes:null;
     };
-    const precio=tipologias('06',.95), ritmo=tipologias('08',.75);
-    const cost=v('DS-01')==='Casas'?'L-06':v('DS-01')==='Lotes'?'L-03':'C-01';
-    const obra=v(cost)>0 && !n(v('C-06'))?ajustar(cost,1.10):null;
+    const dirK=n(v('K-03')),dirC=n(v('C-06'));
+    const precio=tipologias('06',.95), ritmo=dirK?(v('K-03')>0?ajustar('K-03',.75):null):tipologias('08',.75);
+    const cost=dirC?'C-06':v('DS-01')==='Casas'?'L-06':v('DS-01')==='Lotes'?'L-03':'C-01';
+    const obra=v(cost)>0?ajustar(cost,1.10):null;
+    const textoK=dirK?'Ritmo global K-03 de '+cifra(v('K-03'))+' a '+cifra(v('K-03')*.75)+' unidades al mes':'Absorción −25% por producto';
+    const textoC=dirC?'Costo directo total C-06 de $'+cifra(v('C-06'))+' a $'+cifra(v('C-06')*1.10)+' MXN':'Costo unitario principal +10%';
     const mitad=base.limiteCapital>0?valor('D-15',base.limiteCapital/2):null;
     const regla=n(base.tasaPreventa)?Math.max(base.tasaPreventa,num(v('RU-07'))||0):null;
     const inicio=n(regla)?valor('K-13',regla):null;
@@ -213,15 +222,19 @@
       nuevo('capital','Capital al 50%','Mitad del tope del plan, sin cambiar el crédito',mitad);
       if(v('D-09')==='si')nuevo('sin-banco','Mitad sin crédito','Mitad del tope del capital y sin banco',{...mitad,...opcion('D-09','sin_banco')});
     }
-    if(ritmo)nuevo('ritmo','Ritmo −25%','Menor absorción mensual en cada producto',ritmo);
+    if(ritmo)nuevo('ritmo','Ritmo −25%',textoK,ritmo);
     if(precio)nuevo('precio','Precio −5%','Reduce 5% el precio por m² de cada producto',precio);
-    if(obra)nuevo('obra',cost==='L-03'?'Urbanización +10%':'Obra +10%','Eleva el costo unitario principal del proyecto',obra);
+    if(obra)nuevo('obra',dirC?'Costo directo +10%':cost==='L-03'?'Urbanización +10%':'Obra +10%',textoC,obra);
     if(n(v('K-06')))nuevo('demora','Obra +3 meses','Tres meses adicionales de obra',valor('K-06',v('K-06')+3));
     if(inicio)nuevo('regla','Arranque al '+pc(regla),'Mayor umbral entre la regla y la revisión de fondos',inicio);
     if(n(v('K-13')))nuevo('espera','Arranque +15 puntos','Retrasa el arranque hasta 15 puntos más de preventa',valor('K-13',Math.min(.90,v('K-13')+.15)));
-    if(n(v('K-08')))nuevo('anticipo','Menor enganche','Hasta diez puntos menos de anticipo sin reducir parcialidades',valor('K-08',Math.max(.05,v('K-08')-.10)));
-    if(ritmo && precio && obra)nuevo('adverso','Combinado adverso','Precio −5%, ritmo −25%, costo unitario +10%'+(mitad?' y mitad del tope de capital':''),{...ritmo,...precio,...obra,...mitad});
-    if(ritmo && inicio)nuevo('lento-regla','Ritmo lento con mínimo','Absorción −25% y arranque al '+pc(regla),{...ritmo,...inicio});
+    if(n(v('K-08'))) {
+      const eng=v('K-08'), bajo=Math.max(.05,eng-.10);
+      if(eng>bajo)nuevo('anticipo','Menor enganche','Enganche de '+pc(eng)+' a '+pc(bajo)+' sin reducir parcialidades',valor('K-08',bajo));
+      else nuevo('anticipo','Menor enganche','El anticipo de '+pc(eng)+' ya está en el mínimo del ejercicio o por debajo. Se conserva el plan.',null);
+    }
+    if(ritmo && precio && obra)nuevo('adverso','Combinado adverso','Precio −5%. '+textoK+'. '+textoC+(mitad?' y mitad del tope de capital':''),{...ritmo,...precio,...obra,...mitad});
+    if(ritmo && inicio)nuevo('lento-regla','Ritmo lento con mínimo',textoK+' y arranque al '+pc(regla),{...ritmo,...inicio});
     if(n(v('C-11')))nuevo('cierre','Cierre +1 punto','Sensibilidad de gastos de cierre sobre tierra, sin determinar impuestos',valor('C-11',v('C-11')+.01));
     if(n(base.porcentajeMeta)) {
       const meta=tipologias('06',1+base.porcentajeMeta,true);
@@ -229,12 +242,23 @@
     }
     return rows;
   }
-  function simular(motor,def,plan,item) {
+  function simular(motor,def,plan,item,base) {
     let {id,nombre,descripcion,cambios}=item;
-    const rotula=a=>Object.assign(a,{id,nombre,descripcion});
-    const pendiente=msg=>{ const a=vacio(); a.avisos=[msg]; return rotula(a); };
+    const rotula=(a,aplicada=true)=>Object.assign(a,{id,nombre,descripcion,aplicada});
+    const pendiente=msg=>{ const a=vacio(); a.avisos=[msg]; descripcion='Sin aplicar. '+msg; return rotula(a,false); };
+    if(!cambios)return pendiente(descripcion);
     try {
-      const q=motor.planConCambio(def,plan,cambios);
+      // planConCambio sólo acepta nodos. C-06 y K-03 se prueban en una copia de los datos,
+      // en pesos y unidades/mes respectivamente, preservando también el formato {valor,...}.
+      const edit={},datos={...plan.datos};
+      for(const [k,ch] of Object.entries(cambios)) {
+        if(!esDirecto(k)){edit[k]=ch;continue;}
+        const entry=datos[k], envuelto=entry && typeof entry==='object' && 'valor' in entry;
+        if (!cerca(envuelto?entry.valor:entry,proyecto(base,k)) || !(ch.valor>0))return pendiente('Falta la cifra directa verificable de '+k+'.');
+        datos[k]=envuelto?{...entry,valor:ch.valor}:ch.valor;
+      }
+      const copia={...plan,datos};
+      const q=Object.keys(edit).length?motor.planConCambio(def,copia,edit):{plan:copia,errores:[]};
       const errores=q.errores||[];
       if (!q.plan || errores.some(e=>e.codigo!=='fuera_de_rango' || !/^P[0-9]+-08$/.test(e.id))) {
         return pendiente('Fuera de los límites del plan. Revisa '+errores.map(e=>e.id).join(', ')+'.');
@@ -250,6 +274,24 @@
         if(n(c.valor) && !errores.some(e=>e.id===key) && !cerca(proyecto(a,key),c.valor*(key==='D-15'?1e6:1)))return pendiente('El motor no pudo aplicar '+key+' en este plan.');
         if(c.opcion && (!q.plan.valores[key] || q.plan.valores[key].opcion!==c.opcion || !a.valores[key]?.visible)) return pendiente('Opción no disponible para '+key+'.');
       }
+      if(cambios['C-06'] && !cerca(proyecto(a,'C-07'),cambios['C-06'].valor)) return pendiente('El presupuesto de obra no refleja el nuevo costo directo C-06.');
+      if(cambios['K-03']) {
+        const ritmo=cambios['K-03'].valor;
+        if (!(a.unidades>0) || !cerca(proyecto(a,'K-04'), Math.max(1,Math.ceil(a.unidades/ritmo-1e-9)))) return pendiente('El calendario no refleja el ritmo global K-03.');
+      }
+      const observacion=msg=>{descripcion+='. '+msg;a.avisos.unshift(msg);};
+      if (id==='obra' && (!n(proyecto(a,'C-07')) || cerca(proyecto(a,'C-07'),proyecto(base,'C-07')))) return pendiente('El costo de obra queda fijo o falta definirlo. Revisa el presupuesto y la cabida.');
+      if (['ritmo','lento-regla','adverso'].includes(id) && cerca(proyecto(base,'K-04'),proyecto(a,'K-04')) && cerca(a.inicio,base.inicio)) {
+        const msg='El redondeo a meses completos o el límite de absorción conserva el calendario.';
+        if(id==='ritmo')return pendiente(msg);
+        observacion(msg);
+      }
+      if (['eficiencia','cesion'].includes(id) && cerca(a.unidades,base.unidades) && cerca(a.ventas,base.ventas)) {
+        observacion(proyecto(a,'PG-01')>0?'El programa conserva las superficies asignadas por producto y las ventas.':'El redondeo conserva las unidades y las ventas.');
+      }
+      if (['regla','espera'].includes(id) && cerca(a.inicio,base.inicio)) observacion('El umbral deja el inicio en el mismo mes.');
+      if (id==='capital' && cerca(a.aportado,base.aportado)) observacion('El nuevo tope sigue cubriendo el capital del escenario base.');
+      if (id==='anticipo' && !(proyecto(a,'K-08')>=0 && proyecto(a,'K-08')<proyecto(base,'K-08'))) return pendiente('El enganche no admite una reducción válida.');
       return rotula(a);
     } catch(e) { return pendiente('No fue posible evaluar esta variante del programa.'); }
   }
@@ -264,7 +306,7 @@
       if(signal && signal.aborted)break;
       await new Promise(resolve=>setTimeout(resolve,0));
       if(signal && signal.aborted)break;
-      const fila=simular(motor,def,foto,x);
+      const fila=simular(motor,def,foto,x,base);
       if(signal && signal.aborted)break;
       recibir(fila);
     }
