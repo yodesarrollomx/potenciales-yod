@@ -150,6 +150,7 @@
     if(info.length)note([...new Set(info)].join(' '),'warn');
     if(missing.length){
       title('Completar para calcular');edits(missing.map(v=>v.id));
+      if(missing.some(v=>v.id==='E-15'))note('En Escenarios puedes comparar las opciones de edificio sin confirmar la eficiencia ni modificar el plan.');
     }
     const links=el('div','dc-tags');[1,2,3,5].forEach(i=>links.append(btn(i===5?'Expediente · '+revision.pendientes+' pendientes':pages[i],()=>go(i))));main.append(links);
     title('Programa y objetivo');

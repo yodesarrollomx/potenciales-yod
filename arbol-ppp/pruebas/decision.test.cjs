@@ -60,3 +60,14 @@ test('respeta un presupuesto y un ritmo directos al simular sin cambiar la versi
   assert.ok(costo.costo>lista[0].costo);assert.ok(ritmo.inicio>lista[0].inicio);
   assert.equal(JSON.stringify(q),antes);
 });
+test('E-15 abierta compara únicamente opciones del catálogo, sin autorizar reparto ni tocar el plan',async()=>{
+  const q=ejemplo();delete q.valores['E-15'];
+  const antes=JSON.stringify(q),lista=await P.escenarios(motor,def,q);
+  assert.equal(lista[0].pico,null);assert.ok(lista.length>1);
+  for(const r of lista.slice(1)){
+    assert.ok(r.id.startsWith('forma-'));assert.equal(r.aplicada,true);
+    assert.equal(r.retener,true);assert.equal(r.dueno,null);assert.equal(r.alianza,null);
+    assert.ok(r.valores['E-15'].valor>0);
+  }
+  assert.equal(JSON.stringify(q),antes);
+});

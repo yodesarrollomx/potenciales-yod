@@ -292,6 +292,12 @@
       if (['regla','espera'].includes(id) && cerca(a.inicio,base.inicio)) observacion('El umbral deja el inicio en el mismo mes.');
       if (id==='capital' && cerca(a.aportado,base.aportado)) observacion('El nuevo tope sigue cubriendo el capital del escenario base.');
       if (id==='anticipo' && !(proyecto(a,'K-08')>=0 && proyecto(a,'K-08')<proyecto(base,'K-08'))) return pendiente('El enganche no admite una reducción válida.');
+      if(id.startsWith('forma-')){
+        const p=proyecto(a,'E-15'),c=proyecto(a,'E-17');
+        descripcion='E-15 sin confirmar. '+(n(p)?'Eficiencia '+cifra(p*100)+'%. ':'')+(n(c)?'Cabida estimada '+cifra(c)+' m². ':'')+'Verifica áreas y costos.';
+        a.retener=true;a.dueno=a.alianza=a.mesReparto=null;
+        a.avisos.unshift('Solo simulación. Elige la forma en el árbol para evaluar el reparto.');
+      }
       return rotula(a);
     } catch(e) { return pendiente('No fue posible evaluar esta variante del programa.'); }
   }
@@ -299,7 +305,20 @@
   async function escenarios(motor,def,plan,callback,signal) {
     if(signal && signal.aborted)return [];
     const foto=JSON.parse(JSON.stringify(plan||{})), base=calcular(motor,def,foto);
-    const cambios=variantes(base), total=1+cambios.length, filas=[];
+    const cambios=variantes(base);
+    // Cuando se desconoce la forma, probar las alternativas que ofrece el propio árbol.
+    // La hipótesis nunca pasa a ser el plan activo ni evidencia de cabida.
+    if(!base.ok && !cambios.length && base.valores['E-15']?.visible && base.valores['E-15'].valor==null && !foto.valores?.['E-15']){
+      const r=motor.evalua(def,foto,null,{sugerencias:'no',rutas:'no'});
+      const nodo=r.nodos.find(v=>v.id==='E-15');
+      if(r.abiertas.includes('E-15') && nodo)for(const o of nodo.opciones||[]){
+        if(!o.disponible || !o.clave || o.clave==='personalizado')continue;
+        cambios.push({id:'forma-'+o.clave,nombre:'Hipótesis · '+o.nombre,
+          descripcion:'E-15 pendiente. Verificar superficies, cabida y costos antes de decidir.',
+          cambios:{'E-15':{estado:'decidido',opcion:o.clave}}});
+      }
+    }
+    const total=1+cambios.length, filas=[];
     function recibir(a) { filas.push(a); if(typeof callback==='function')callback(a,filas.length-1,total); }
     recibir(base);
     for (const x of cambios) {

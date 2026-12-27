@@ -1,7 +1,7 @@
 {
   "model_revision": "2026-12-19.m18-v2.1",
   "proposal_id": "CHG-ARBOL-PPP-20261123",
-  "summary": "Ampliación de la vista previa del Árbol PPP existente. Con la definición del Maestro y el plan activo, presenta fondeo, sensibilidad, caja, reparto y expediente por versión. No modifica los contratos de guardado ni la autenticación. Las sensibilidades respetan la prioridad del presupuesto y ritmo global directos. La pantalla orienta hacia la pregunta que falta. En móvil el acceso se agrupa con el estado del libro, separado de las acciones del proyecto.",
+  "summary": "Ampliación de la vista previa del Árbol PPP existente. Con la definición del Maestro y el plan activo, presenta fondeo, sensibilidad, caja, reparto y expediente por versión. No modifica los contratos de guardado ni la autenticación. Las sensibilidades respetan la prioridad del presupuesto y ritmo global directos. La pantalla orienta hacia la pregunta que falta. En móvil el acceso se agrupa con el estado del libro, separado de las acciones del proyecto. Si E-15 sigue abierta, las alternativas del catálogo se simulan por separado y sin reparto.",
   "components": [
     "SYS-ARBOL-PPP",
     "SYS-POTENCIALES",
