@@ -1,22 +1,18 @@
 {
   "model_revision": "2026-12-19.m18-v2.1",
-  "proposal_id": "CHG-M18-OLA-IJK-20261220",
-  "summary": "Olas I, J y K (remediación adversarial M18 · PPP): timeout de 65 s en ppp-board-auth.js, recuperación superseded de appliedProof, candados de escenario congelado, HMAC de write-claim, modo: 'red' en portero.js, timeout 45 s en apiPost de los 5 motores, linaje y request_id estable en mixto.html, refresco debounced visibilitychange/focus en mixto.html y ppp-patrimonial-native.js, contract_version: 'ppp-bridge-v1' en los 3 puentes, bump versiones.json a 20261220-m18-ola-i y suite de regresión Ola I-J-K cableada en verificar-ppp.yml.",
+  "proposal_id": "CHG-ARBOL-PPP-20261123",
+  "summary": "Ampliación de la vista previa del Árbol PPP existente. Con la definición del Maestro y el plan activo, presenta fondeo, sensibilidad, caja, reparto y expediente por versión. No modifica los contratos de guardado ni la autenticación. Las sensibilidades respetan la prioridad del presupuesto y ritmo global directos. La pantalla orienta hacia la pregunta que falta. En móvil el acceso se agrupa con el estado del libro, separado de las acciones del proyecto. Si E-15 sigue abierta, las alternativas del catálogo se simulan por separado y sin reparto.",
   "components": [
-    "GAS-PORTERO",
-    "SHEET-PORTERO",
-    "SHEET-PPP-MODELOS",
     "SYS-ARBOL-PPP",
-    "SYS-CONTROL",
     "SYS-POTENCIALES",
-    "SYS-PPP2"
+    "SYS-PPP2",
+    "SHEET-PPP-MAESTRO"
   ],
   "tests": [
-    "node --check ppp-board-auth.js",
     "node scripts/versiones.cjs --check",
-    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-*.test.cjs tests/versiones.test.cjs",
-    "nice -n 19 ionice -c3 node --test --test-concurrency=1 tests/m18-ola-ijk-adversarial-remediation.test.cjs",
-    "node /home/direccion/worktrees/m18-portal/scripts/verificar-impacto.cjs --model /home/direccion/worktrees/m18-portal/docs/arquitectura/modelo.json --base origin/main --head HEAD --repo yodesarrollomx/potenciales-yod"
+    "node --check arbol-ppp/decision.js",
+    "node --test arbol-ppp/pruebas/decision.test.cjs",
+    "Verificar en el árbol las decisiones locales, el cambio de proyecto, las alertas y la ausencia de escrituras automáticas."
   ],
-  "rollback": "Revertir el PR ci/m18-ola-h-guardrails-ppp en yodesarrollomx/potenciales-yod (git revert) restaura .github/workflows/verificar-ppp.yml y elimina tests/m18-ola-h-guardrails-ppp.test.cjs sin modificar datos de Google Sheets ni contratos del libro PPP2."
+  "rollback": "Revertir el cambio de interfaz mediante revisión. No borrar filas ni restaurar datos de planes. Las reglas compatibles del Maestro se revisan de forma independiente."
 }
